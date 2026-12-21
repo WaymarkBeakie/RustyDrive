@@ -15,10 +15,17 @@ use startup::Renderer;
 
 fn main() {
     startup::install_panic_log();
-    let renderer = Renderer::from_env();
-    let result = std::panic::catch_unwind(|| run(renderer)).unwrap_or_else(|p| Err(startup::panic_text(&p)));
-    if let Err(e) = result {
-        startup::failed(renderer, &e);
+    match Renderer::for_this_process() {
+        Some(renderer) => {
+            // The app itself, started by the launcher below.
+            startup::log(&format!("starting with the {} renderer", renderer.name()));
+            let result = std::panic::catch_unwind(|| run(renderer)).unwrap_or_else(|p| Err(startup::panic_text(&p)));
+            if let Err(e) = result {
+                startup::log(&format!("could not start with the {} renderer: {e}", renderer.name()));
+                std::process::exit(startup::START_FAILED);
+            }
+        }
+        None => startup::launch(),
     }
 }
 
@@ -32,5 +39,10 @@ fn run(renderer: Renderer) -> Result<(), String> {
         ..Default::default()
     };
     renderer.configure(&mut options);
-    eframe::run_native("RustyDrive", options, Box::new(|cc| Ok(Box::new(app::App::new(cc))))).map_err(|e| e.to_string())
+    eframe::run_native(
+        "RustyDrive",
+        options,
+        Box::new(move |cc| Ok(Box::new(startup::Opened::new(app::App::new(cc), renderer)))),
+    )
+    .map_err(|e| e.to_string())
 }
