@@ -2,12 +2,13 @@
 
 use crate::removal_ui::BulkRequest;
 use rustydrive::bulk::BulkItem;
-use rustydrive::dupes::{self, DupResult, Group, Keep, Options};
+use rustydrive::dupes::{self, DupResult, Group, Keep, Options, Spot};
 use rustydrive::safety::Rules;
 use rustydrive::suggest::{self, Risk, Suggestion};
 use rustydrive::tree::{Metric, ROOT, Tree};
 use rustydrive::{format_count, format_size};
 use eframe::egui::{self, Color32, RichText, Ui};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
@@ -205,6 +206,22 @@ pub struct DupesView {
     review: bool,
     show_untouched: bool,
     shown: usize,
+    /// Folder the cleanup is limited to; None means everywhere.
+    scope: Option<PathBuf>,
+    /// Bumped whenever `result` changes, to know when `places` is out of date.
+    rev: u64,
+    places: Option<Places>,
+}
+
+/// Cached numbers for the "where are they" bars.
+struct Places {
+    key: (u64, Option<PathBuf>, Keep),
+    spots: Vec<Spot>,
+    /// Folder the bars are for, when it is deeper than `scope` (a chain of single folders
+    /// is skipped so the first click is a useful one).
+    under: Option<PathBuf>,
+    /// Common personal folders that hold copies: (label, path, space the cleanup frees there).
+    shortcuts: Vec<(String, PathBuf, u64)>,
 }
 
 impl Default for DupesView {
@@ -222,6 +239,9 @@ impl Default for DupesView {
             review: false,
             show_untouched: false,
             shown: PAGE,
+            scope: None,
+            rev: 0,
+            places: None,
         }
     }
 }
@@ -236,8 +256,28 @@ fn keep_label(k: Keep) -> &'static str {
     }
 }
 
+fn place_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string().trim_end_matches('\\').to_string())
+}
+
+/// Downloads, Desktop and so on for the signed-in user, including OneDrive's copies of them.
+fn personal_folders() -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let bases: Vec<(PathBuf, &str)> = [("USERPROFILE", ""), ("OneDrive", " (OneDrive)")]
+        .iter()
+        .filter_map(|(var, tag)| std::env::var_os(var).map(|v| (PathBuf::from(v), *tag)))
+        .collect();
+    for name in ["Downloads", "Desktop", "Documents", "Pictures", "Videos", "Music"] {
+        for (base, tag) in &bases {
+            out.push((format!("{name}{tag}"), base.join(name)));
+        }
+    }
+    out
+}
+
+/// Named after the copy most likely to be the original, not whichever was found first.
 fn group_name(g: &Group) -> String {
-    g.members[0].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+    g.members[dupes::keeper(g, Keep::Smart)].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
 impl DupesView {
@@ -259,6 +299,7 @@ impl DupesView {
         }
         res.groups = groups;
         self.marked = marks;
+        self.rev += 1;
     }
 
     fn start(&mut self, ctx: &egui::Context, tree: &Tree, generation: u64, view_root: u32) {
@@ -283,15 +324,7 @@ impl DupesView {
     fn auto_mark(&mut self) {
         let Some((_, res)) = &self.result else { return };
         for (g, m) in res.groups.iter().zip(self.marked.iter_mut()) {
-            if self.keep == Keep::Smart && !dupes::auto_safe(g) {
-                m.iter_mut().for_each(|x| *x = false);
-                continue;
-            }
-            let k = dupes::keeper(g, self.keep);
-            for (i, x) in m.iter_mut().enumerate() {
-                // Copies used by programs or projects are only ever marked by hand.
-                *x = i != k && g.members[i].protected.is_none();
-            }
+            *m = dupes::plan(g, self.scope.as_deref(), self.keep);
         }
         // Files inside a folder that is already going: don't count them twice, and never
         // keep the only copy in there.
@@ -327,6 +360,163 @@ impl DupesView {
         }
     }
 
+    /// Bars showing which folders hold the extra copies. Clicking one limits the cleanup to it.
+    /// Returns a node to reveal, and the new scope if one was picked.
+    fn places_view(&mut self, ui: &mut Ui) -> (Option<Out>, Option<Option<PathBuf>>) {
+        let Some((_, res)) = &self.result else { return (None, None) };
+        let key = (self.rev, self.scope.clone(), self.keep);
+        if self.places.as_ref().is_none_or(|p| p.key != key) {
+            let mut under = self.scope.clone();
+            let mut spots = dupes::breakdown(&res.groups, under.as_deref(), self.keep);
+            while spots.len() == 1 && !spots[0].is_item {
+                under = Some(spots[0].path.clone());
+                spots = dupes::breakdown(&res.groups, under.as_deref(), self.keep);
+            }
+            let under = if under == self.scope { None } else { under };
+            let shortcuts = personal_folders()
+                .into_iter()
+                .filter_map(|(label, path)| {
+                    let mut any = false;
+                    let mut bytes = 0;
+                    for g in &res.groups {
+                        if g.members.iter().any(|m| dupes::in_scope(&m.path, &path)) {
+                            any = true;
+                            bytes += dupes::plan(g, Some(&path), self.keep).iter().filter(|x| **x).count() as u64 * g.size;
+                        }
+                    }
+                    any.then_some((label, path, bytes))
+                })
+                .collect();
+            self.places = Some(Places { key, spots, under, shortcuts });
+        }
+        let places = self.places.as_ref().unwrap();
+        let mut out = None;
+        let mut pick: Option<Option<PathBuf>> = None;
+
+        ui.add_space(4.0);
+        ui.label(RichText::new("Where are the duplicates?").size(16.0).strong());
+        ui.weak("Click a folder to look inside it and clean up only that folder.");
+        ui.add_space(2.0);
+
+        // Shortcuts to the usual folders.
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(self.scope.is_none(), RichText::new("Everywhere").size(14.0)).clicked() {
+                pick = Some(None);
+            }
+            for (label, path, bytes) in &places.shortcuts {
+                let on = self.scope.as_deref().is_some_and(|s| rustydrive::safety::norm(s) == rustydrive::safety::norm(path));
+                let text = if *bytes > 0 { format!("{label} · {}", format_size(*bytes)) } else { label.clone() };
+                if ui.selectable_label(on, RichText::new(text).size(14.0)).on_hover_text(path.display().to_string()).clicked() {
+                    pick = Some(Some(path.clone()));
+                }
+            }
+        });
+
+        // Breadcrumb back up the folder chain.
+        if let Some(scope) = &self.scope {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.link("Everywhere").clicked() {
+                    pick = Some(None);
+                }
+                let mut acc = PathBuf::new();
+                let comps: Vec<_> = scope.components().collect();
+                for (i, c) in comps.iter().enumerate() {
+                    acc.push(c);
+                    if i == 0 && comps.len() > 1 {
+                        continue; // "C:" and "\" show as one step
+                    }
+                    ui.weak("›");
+                    let name = place_name(&acc);
+                    if i + 1 == comps.len() {
+                        ui.label(RichText::new(name).strong());
+                    } else if ui.link(name).clicked() {
+                        pick = Some(Some(acc.clone()));
+                    }
+                }
+            });
+        }
+
+        if let Some(u) = &places.under {
+            ui.weak(format!("All of these are inside {}", u.display()));
+        }
+
+        const ROWS: usize = 8;
+        let max = places.spots.iter().map(|s| s.removable + s.left).max().unwrap_or(1).max(1);
+        let row_h = 26.0;
+        let name_w = (ui.available_width() * 0.32).clamp(140.0, 320.0);
+        for spot in places.spots.iter().take(ROWS) {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
+            let p = ui.painter_at(rect);
+            if resp.hovered() {
+                p.rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            let icon = if spot.is_item && !spot.is_folder { "📄" } else { "📁" };
+            let name = format!("{icon} {}", place_name(&spot.path));
+            let font = egui::FontId::proportional(14.0);
+            let text_col = ui.visuals().strong_text_color();
+            let galley = p.layout(name, font.clone(), text_col, name_w - 8.0);
+            p.galley(egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0), galley, text_col);
+
+            let bar_left = rect.left() + name_w;
+            let bar_w = (rect.width() - name_w - 210.0).max(40.0);
+            let full = bar_w * ((spot.removable + spot.left) as f32 / max as f32).max(0.01);
+            let green_w = full * spot.removable as f32 / (spot.removable + spot.left).max(1) as f32;
+            let bar = egui::Rect::from_min_size(egui::pos2(bar_left, rect.center().y - 8.0), egui::vec2(full, 16.0));
+            p.rect_filled(bar, 3.0, Color32::from_gray(85));
+            if green_w > 0.5 {
+                p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(green_w, 16.0)), 3.0, Color32::from_rgb(70, 160, 100));
+            }
+            let n = if spot.copies == 1 { "1 copy".to_string() } else { format!("{} copies", format_count(spot.copies)) };
+            let label = if spot.removable > 0 {
+                format!("{} can go · {n}", format_size(spot.removable))
+            } else {
+                format!("{} left alone · {n}", format_size(spot.left))
+            };
+            p.text(egui::pos2(bar_left + full + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), ui.visuals().text_color());
+
+            let tip = format!(
+                "{}\n{} can be removed automatically\n{} left alone (used by programs or projects, or kept together on purpose)\n\n{}",
+                spot.path.display(),
+                format_size(spot.removable),
+                format_size(spot.left),
+                if spot.is_item { "This is a duplicate copy itself. Click to show it in the folder tree." } else { "Click to look inside" }
+            );
+            let resp = resp.on_hover_text(tip);
+            if spot.is_item {
+                resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked()
+                    && let Some(g) = res.groups.iter().find(|g| g.members.iter().any(|m| m.path == spot.path))
+                    && let Some(m) = g.members.iter().find(|m| m.path == spot.path)
+                {
+                    out = Some(Out::Select(m.node));
+                }
+            } else {
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    pick = Some(Some(spot.path.clone()));
+                }
+            }
+        }
+        if places.spots.len() > ROWS {
+            let rest = &places.spots[ROWS..];
+            let bytes: u64 = rest.iter().map(|s| s.removable + s.left).sum();
+            ui.weak(format!("… and {} more places ({})", rest.len(), format_size(bytes)));
+        }
+        ui.horizontal(|ui| {
+            let sw = |ui: &mut Ui, c: Color32| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 2.0, c);
+            };
+            sw(ui, Color32::from_rgb(70, 160, 100));
+            ui.small("removed with one click");
+            ui.add_space(8.0);
+            sw(ui, Color32::from_gray(85));
+            ui.small("left alone unless you pick them");
+        });
+        (out, pick)
+    }
+
     fn options(&mut self, ui: &mut Ui, tree: &Tree, view_root: u32) {
         egui::CollapsingHeader::new("Options").id_salt("dupe_opts").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -355,6 +545,8 @@ impl DupesView {
                     Ok(Ok(res)) => {
                         self.marked = res.groups.iter().map(|g| vec![false; g.members.len()]).collect();
                         self.result = Some((gen_, res));
+                        self.rev += 1;
+                        self.scope = None;
                         self.auto_mark();
                     }
                     Ok(Err(e)) => self.error = Some(e),
@@ -409,16 +601,35 @@ impl DupesView {
         let stale = *res_gen != generation;
 
         // Current plan, from the marks.
+        let scope = self.scope.clone();
+        let here = |p: &Path| scope.as_deref().is_none_or(|s| dupes::in_scope(p, s));
         let (mut copies, mut bytes, mut groups_marked, mut untouched, mut untouched_bytes) = (0u64, 0u64, 0u64, 0u64, 0u64);
         for (g, m) in res.groups.iter().zip(self.marked.iter()) {
             let n = m.iter().filter(|x| **x).count() as u64;
             copies += n;
             bytes += n * g.size;
             groups_marked += (n > 0) as u64;
-            let left = (g.members.len() as u64 - 1).saturating_sub(n);
+            let inside = g.members.iter().filter(|mem| here(&mem.path)).count() as u64;
+            let kept_inside = here(&g.members[dupes::keeper(g, self.keep)].path) as u64;
+            let left = inside.saturating_sub(kept_inside).saturating_sub(n);
             untouched += left;
             untouched_bytes += left * g.size;
         }
+        let place = scope.as_deref().map(place_name);
+
+        if !res.groups.is_empty() {
+            let (o, picked) = self.places_view(ui);
+            if o.is_some() {
+                out = o;
+            }
+            if let Some(p) = picked {
+                self.scope = p;
+                self.shown = PAGE;
+                self.auto_mark();
+                return out;
+            }
+        }
+        let Some((_, res)) = &self.result else { return out };
 
         ui.add_space(6.0);
         egui::Frame::group(ui.style()).fill(Color32::from_rgb(30, 42, 36)).inner_margin(14.0).show(ui, |ui| {
@@ -428,7 +639,15 @@ impl DupesView {
                 return;
             }
             if copies == 0 {
-                ui.label(RichText::new("Nothing to remove automatically").size(18.0));
+                let title = match &place {
+                    Some(p) => format!("Nothing in {p} to remove automatically"),
+                    None => "Nothing to remove automatically".into(),
+                };
+                ui.label(RichText::new(title).size(18.0));
+                if untouched == 0 {
+                    ui.label("The copies here are the ones being kept. Their extra copies are in other folders.");
+                    return;
+                }
                 ui.label(format!(
                     "{} duplicate copies ({}) were found, but they belong to programs or projects, or are kept together on purpose, so removing them could break something.",
                     format_count(untouched),
@@ -442,15 +661,30 @@ impl DupesView {
                     self.show_untouched = true;
                 }
             } else {
-                ui.label(RichText::new(format!("You can free up {}", format_size(bytes))).size(22.0).strong().color(GREEN));
-                ui.label(format!(
-                    "{} extra copies of {} files. RustyDrive keeps the best copy of each one (the original name, not the one in Downloads, Temp or a backup folder) and moves the extra copies to the Recycle Bin, so you can still get them back.",
-                    format_count(copies),
-                    format_count(groups_marked)
-                ));
+                let title = match &place {
+                    Some(p) => format!("You can free up {} in {p}", format_size(bytes)),
+                    None => format!("You can free up {}", format_size(bytes)),
+                };
+                ui.label(RichText::new(title).size(22.0).strong().color(GREEN));
+                let text = match &place {
+                    Some(p) => format!(
+                        "{} files in {p} are extra copies of files you already have. Only these are removed; nothing outside {p} is touched, and the best copy of each file is always kept. They go to the Recycle Bin, so you can still get them back.",
+                        format_count(copies)
+                    ),
+                    None => format!(
+                        "{} extra copies of {} files. RustyDrive keeps the best copy of each one (the original name, not the one in Downloads, Temp or a backup folder) and moves the extra copies to the Recycle Bin, so you can still get them back.",
+                        format_count(copies),
+                        format_count(groups_marked)
+                    ),
+                };
+                ui.label(text);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if big_button(ui, &format!("🗑  Remove {} extra copies ({})", format_count(copies), format_size(bytes)), Color32::from_rgb(170, 50, 45)) {
+                    let label = match &place {
+                        Some(p) => format!("🗑  Remove {} copies from {p} ({})", format_count(copies), format_size(bytes)),
+                        None => format!("🗑  Remove {} extra copies ({})", format_count(copies), format_size(bytes)),
+                    };
+                    if big_button(ui, &label, Color32::from_rgb(170, 50, 45)) {
                         let mut items: Vec<BulkItem> = Vec::new();
                         for (g, m) in res.groups.iter().zip(self.marked.iter()) {
                             let Some(keep) = g.members.iter().zip(m.iter()).find(|(_, x)| !**x).map(|(k, _)| k.path.clone()) else { continue };
@@ -530,6 +764,7 @@ impl DupesView {
         let filter = self.filter.to_lowercase();
         let visible: Vec<usize> = (0..res.groups.len())
             .filter(|&gi| self.show_untouched || self.marked[gi].iter().any(|x| *x))
+            .filter(|&gi| self.scope.as_deref().is_none_or(|s| res.groups[gi].members.iter().any(|m| dupes::in_scope(&m.path, s))))
             .filter(|&gi| filter.is_empty() || res.groups[gi].members.iter().any(|m| m.path.to_string_lossy().to_lowercase().contains(&filter)))
             .collect();
         let marked = &mut self.marked;
