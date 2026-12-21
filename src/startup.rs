@@ -15,6 +15,7 @@ const ENV: &str = "RUSTYDRIVE_RENDERER";
 /// Exit code of the app when the renderer reported an error (rather than crashing).
 pub const START_FAILED: i32 = 3;
 const OPENED: &str = "window opened";
+const CLOSED: &str = "closed by the user";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Renderer {
@@ -137,9 +138,13 @@ pub fn launch() -> ! {
         if code == 0 {
             std::process::exit(0);
         }
-        let opened = log_since(before).contains(OPENED);
+        let since = log_since(before);
         let what = describe_exit(code);
         log(&format!("{} renderer: the app exited with {what}", renderer.name()));
+        if since.contains(CLOSED) {
+            std::process::exit(0); // it crashed while shutting down: nothing the user would miss
+        }
+        let opened = since.contains(OPENED);
         if opened {
             // It was running fine and then crashed: not a graphics start-up problem.
             message_box(&format!("RustyDrive closed unexpectedly ({what}).\n\nA log was saved to:\n{}", log_path().display()));
@@ -228,6 +233,14 @@ impl<A: eframe::App> eframe::App for Opened<A> {
             self.logged = true;
             log(&format!("{OPENED} with the {} renderer", self.renderer.name()));
         }
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.app.on_exit(gl);
+        log(CLOSED);
+        // Leave now rather than tearing down the renderer: some old graphics drivers crash
+        // while doing that, which would look like the app crashing.
+        std::process::exit(0);
     }
 }
 
