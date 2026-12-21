@@ -13,5 +13,12 @@ fn main() {
         )
         .expect("unable to embed manifest");
     }
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // Icon and version info shown by Explorer and the taskbar.
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/icon.ico").set("FileDescription", "RustyDrive").set("ProductName", "RustyDrive");
+        res.compile().expect("unable to embed icon");
+    }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
 }
