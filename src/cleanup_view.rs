@@ -428,8 +428,19 @@ impl DupesView {
                 return;
             }
             if copies == 0 {
-                ui.label(RichText::new("Nothing to remove safely").size(18.0));
-                ui.label("The copies found belong to programs or projects, or are kept together on purpose, so removing them could break something. You can still pick them by hand in the list below.");
+                ui.label(RichText::new("Nothing to remove automatically").size(18.0));
+                ui.label(format!(
+                    "{} duplicate copies ({}) were found, but they belong to programs or projects, or are kept together on purpose, so removing them could break something.",
+                    format_count(untouched),
+                    format_size(untouched_bytes)
+                ));
+                ui.add_space(8.0);
+                let label = if self.review { "Hide the list".to_string() } else { format!("Show the {} copies and pick by hand", format_count(untouched)) };
+                if ui.button(RichText::new(label).size(14.0)).clicked() {
+                    self.review = !self.review;
+                    // Nothing is auto-picked, so a list of only picked items would be empty.
+                    self.show_untouched = true;
+                }
             } else {
                 ui.label(RichText::new(format!("You can free up {}", format_size(bytes))).size(22.0).strong().color(GREEN));
                 ui.label(format!(
@@ -462,7 +473,7 @@ impl DupesView {
                     }
                 });
             }
-            if untouched > 0 {
+            if untouched > 0 && copies > 0 {
                 ui.add_space(6.0);
                 ui.weak(format!(
                     "Left alone: {} copies ({}) that belong to programs or projects, or are kept together on purpose inside one folder. You can still pick them by hand in the list.",
@@ -532,10 +543,13 @@ impl DupesView {
                 let head = if n > 0 {
                     format!("{icon} {}   ·   {} to remove   ·   {}", group_name(g), n, format_size(n as u64 * g.size))
                 } else {
-                    format!("{icon} {}   ·   {} copies, left alone", group_name(g), g.members.len())
+                    format!("{icon} {}   ·   {} copies, left alone   ·   {} each", group_name(g), g.members.len(), format_size(g.size))
                 };
                 egui::CollapsingHeader::new(head).id_salt(("dupe_group", gi)).show(ui, |ui| {
-                    if let Some(k) = m.iter().position(|x| !*x) {
+                    if n == 0 {
+                        let why = g.members.iter().find_map(|mem| mem.protected).map(|w| format!("a copy is {w}")).unwrap_or_else(|| "the copies are kept together on purpose in one folder".into());
+                        ui.label(RichText::new(format!("Left alone because {why}. Tick a copy to remove it anyway.")).small().weak());
+                    } else if let Some(k) = m.iter().position(|x| !*x) {
                         ui.label(RichText::new(format!("Keeping this copy because {}:", dupes::keep_reason(g, k))).small().weak());
                     }
                     let unmarked = m.iter().filter(|x| !**x).count();
