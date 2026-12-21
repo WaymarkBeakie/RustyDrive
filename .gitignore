@@ -1,0 +1,19 @@
+# Build output
+/target
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+
+# AI assistant files
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+.mcp.json
+.cursor/
+.cursorrules
+.aider*
+.copilot/
