@@ -8,6 +8,7 @@ pub mod mft;
 pub mod remove;
 pub mod safety;
 pub mod scan;
+pub mod suggest;
 pub mod tree;
 pub mod treemap;
 pub mod walk;
