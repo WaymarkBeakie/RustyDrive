@@ -3,6 +3,7 @@
 pub mod drives;
 pub mod kind;
 pub mod mft;
+pub mod remove;
 pub mod safety;
 pub mod scan;
 pub mod tree;
