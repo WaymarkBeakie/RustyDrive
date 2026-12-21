@@ -2,8 +2,11 @@
 
 pub mod drives;
 pub mod kind;
+pub mod mft;
 pub mod safety;
+pub mod scan;
 pub mod tree;
+pub mod walk;
 
 /// Formats a byte count the way Explorer does (1024-based, KB/MB/GB/TB).
 pub fn format_size(bytes: u64) -> String {
