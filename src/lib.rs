@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod drives;
+pub mod dupes;
 pub mod kind;
 pub mod leftovers;
 pub mod mft;
