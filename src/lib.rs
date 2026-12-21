@@ -6,6 +6,7 @@ pub mod mft;
 pub mod safety;
 pub mod scan;
 pub mod tree;
+pub mod treemap;
 pub mod walk;
 
 /// Formats a byte count the way Explorer does (1024-based, KB/MB/GB/TB).
