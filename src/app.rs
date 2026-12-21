@@ -106,6 +106,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         crate::fonts::install(&cc.egui_ctx);
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        crate::titlebar::make_dark(cc);
         let drives = drives::list();
         let drive = drives.iter().position(|d| d.root.starts_with('C')).unwrap_or(0);
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon is a valid png");
