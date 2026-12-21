@@ -1,5 +1,6 @@
 //! Nested squarified treemap layout (Bruls, Huizing & van Wijk), independent of any UI toolkit.
 
+use crate::kind::Kind;
 use crate::tree::{Metric, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +25,9 @@ pub enum TileKind {
     /// A folder background; `header` says a title strip was reserved at its top.
     Dir { header: bool },
     File,
+    /// A folder drawn as one block (past the detail level, or too small to open),
+    /// coloured by the kind of file that takes most of its space.
+    Folder { kind: Kind },
     /// Many items too small to draw, merged into one block. `node` is their folder.
     Rest,
 }
@@ -31,6 +35,8 @@ pub enum TileKind {
 #[derive(Clone, Copy, Debug)]
 pub struct Tile {
     pub node: u32,
+    /// For a collapsed chain of single-child folders, the outermost one (else `node`).
+    pub chain_top: u32,
     pub rect: Rect,
     pub kind: TileKind,
     pub depth: u16,
@@ -45,11 +51,13 @@ pub struct Options {
     pub min_area: f32,
     /// Gap between a folder's edge and its contents.
     pub padding: f32,
+    /// Folder levels opened below the root; deeper folders are drawn as blocks. 0 = all.
+    pub max_depth: u16,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { header: 15.0, header_min: (60.0, 36.0), min_area: 6.0, padding: 2.0 }
+        Options { header: 18.0, header_min: (110.0, 64.0), min_area: 40.0, padding: 3.0, max_depth: 3 }
     }
 }
 
@@ -59,7 +67,7 @@ pub fn layout(tree: &Tree, root: u32, bounds: Rect, metric: Metric, opt: &Option
     if tree.value(root, metric) == 0 || bounds.w < 1.0 || bounds.h < 1.0 {
         return out;
     }
-    lay_node(tree, root, bounds, metric, opt, 0, &mut out);
+    lay_node(tree, root, snap(bounds), metric, opt, 0, &mut out);
     out
 }
 
@@ -72,13 +80,32 @@ fn lay_node(
     depth: u16,
     out: &mut Vec<Tile>,
 ) {
+    let top_node = node;
     let n = tree.node(node);
     if !n.is_dir {
-        out.push(Tile { node, rect, kind: TileKind::File, depth });
+        out.push(Tile { node, chain_top: node, rect, kind: TileKind::File, depth });
         return;
     }
-    let header = rect.w >= opt.header_min.0 && rect.h >= opt.header_min.1;
-    out.push(Tile { node, rect, kind: TileKind::Dir { header }, depth });
+    // Folders that only hold one big subfolder (Steam > steamapps > common) share one header.
+    let mut node = node;
+    if depth > 0 {
+        while let Some(&c) = tree.children(node).first() {
+            let total = tree.value(node, metric);
+            if !tree.node(c).is_dir || total == 0 || tree.value(c, metric) as f64 / (total as f64) < 0.97 {
+                break;
+            }
+            node = c;
+        }
+    }
+    let room = rect.w >= opt.header_min.0 && rect.h >= opt.header_min.1;
+    let past_detail = opt.max_depth > 0 && depth >= opt.max_depth;
+    if depth > 0 && (past_detail || !room) {
+        let kind = dominant_kind(tree, node, metric);
+        out.push(Tile { node, chain_top: top_node, rect, kind: TileKind::Folder { kind }, depth });
+        return;
+    }
+    let header = room;
+    out.push(Tile { node, chain_top: top_node, rect, kind: TileKind::Dir { header }, depth });
 
     let pad = opt.padding;
     let top = if header { opt.header } else { pad };
@@ -108,6 +135,13 @@ fn lay_node(
         shown += v;
     }
     let rest = total - shown;
+    // Mostly too-small items (thousands of similar files): one block reads better.
+    if depth > 0 && rest > total * 0.5 {
+        out.pop();
+        let kind = dominant_kind(tree, node, metric);
+        out.push(Tile { node, chain_top: top_node, rect, kind: TileKind::Folder { kind }, depth });
+        return;
+    }
     if rest * scale >= 1.0 {
         items.push((u32::MAX, rest));
     }
@@ -115,12 +149,39 @@ fn lay_node(
     let mut rects = Vec::with_capacity(items.len());
     squarify(&items.iter().map(|i| i.1).collect::<Vec<_>>(), inner, &mut rects);
     for ((child, _), r) in items.into_iter().zip(rects) {
+        let r = snap(r);
+        if r.w < 1.0 || r.h < 1.0 {
+            continue;
+        }
         if child == u32::MAX {
-            out.push(Tile { node, rect: r, kind: TileKind::Rest, depth: depth + 1 });
+            out.push(Tile { node, chain_top: node, rect: r, kind: TileKind::Rest, depth: depth + 1 });
         } else {
             lay_node(tree, child, r, metric, opt, depth + 1, out);
         }
     }
+}
+
+/// Rounds the edges to whole pixels; neighbours share edges, so they stay flush.
+fn snap(r: Rect) -> Rect {
+    let (x0, y0) = (r.x.round(), r.y.round());
+    let (x1, y1) = ((r.x + r.w).round(), (r.y + r.h).round());
+    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/// The file kind that takes the most space below `node`.
+pub fn dominant_kind(tree: &Tree, node: u32, metric: Metric) -> Kind {
+    let mut totals = [0u64; Kind::ALL.len()];
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        let nd = tree.node(n);
+        if nd.is_dir {
+            stack.extend_from_slice(tree.children(n));
+        } else {
+            totals[nd.kind as usize] += tree.value(n, metric);
+        }
+    }
+    let best = (1..totals.len()).max_by_key(|&i| totals[i]).unwrap_or(0);
+    if totals[best] == 0 { Kind::Folder } else { Kind::ALL[best] }
 }
 
 /// Splits `rect` into one rectangle per value (largest first), keeping them close to square.
@@ -200,5 +261,39 @@ mod tests {
             area += rect.area() as f64;
         }
         assert!((area - 240_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn limits_depth_snaps_edges_and_collapses_chains() {
+        use crate::tree::{FlatEntry, ROOT, ScanSource};
+        let e = |parent: u32, name: &str, is_dir: bool, size: u64| FlatEntry { parent, name: name.into(), is_dir, size, alloc: size, modified: 0 };
+        // root > Steam > steamapps > common > {GameA > files, GameB > files}
+        let entries = vec![
+            e(0, "", true, 0),
+            e(0, "Steam", true, 0),
+            e(1, "steamapps", true, 0),
+            e(2, "common", true, 0),
+            e(3, "GameA", true, 0),
+            e(3, "GameB", true, 0),
+            e(4, "a1.pak", false, 6000),
+            e(4, "a2.pak", false, 4000),
+            e(5, "b1.pak", false, 5000),
+            e(0, "notes.txt", false, 3000),
+        ];
+        let mut tree = Tree::build(entries, "C:\\".into(), ScanSource::Walk, false);
+        tree.sort_children(Metric::Logical);
+        let opt = Options { max_depth: 2, ..Options::default() };
+        let tiles = layout(&tree, ROOT, Rect { x: 0.3, y: 0.7, w: 801.0, h: 599.5 }, Metric::Logical, &opt);
+        for t in &tiles {
+            assert_eq!(t.rect.x.fract(), 0.0);
+            assert_eq!(t.rect.w.fract(), 0.0);
+        }
+        // Steam > steamapps > common is one tile; games are blocks; no individual .pak files.
+        let names: Vec<&str> = tiles.iter().map(|t| tree.name(t.node)).collect();
+        assert!(names.contains(&"common") && !names.contains(&"steamapps"), "{names:?}");
+        let common = tiles.iter().find(|t| tree.name(t.node) == "common").unwrap();
+        assert_eq!(tree.name(common.chain_top), "Steam");
+        assert!(tiles.iter().any(|t| tree.name(t.node) == "GameA" && matches!(t.kind, TileKind::Folder { .. })));
+        assert!(!names.contains(&"a1.pak"), "{names:?}");
     }
 }

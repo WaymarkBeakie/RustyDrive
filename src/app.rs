@@ -68,7 +68,14 @@ pub struct App {
     drives: Vec<DriveInfo>,
     drive: usize,
     running: Option<Running>,
+    /// Everything that was scanned.
+    full_tree: Option<Tree>,
+    /// What is displayed: `full_tree` minus system items unless `show_system`.
     tree: Option<Tree>,
+    show_system: bool,
+    hidden_bytes: u64,
+    /// Folder levels the treemap opens (0 = every file).
+    detail: u16,
     /// Bumped for every new tree, so caches keyed on it are dropped.
     generation: u64,
     metric: Metric,
@@ -104,7 +111,11 @@ impl App {
             drives,
             drive,
             running: None,
+            full_tree: None,
             tree: None,
+            show_system: false,
+            hidden_bytes: 0,
+            detail: 3,
             generation: 0,
             metric: Metric::Allocated,
             view_root: ROOT,
@@ -177,13 +188,11 @@ impl App {
             Ok(Ok(res)) => {
                 let mut tree = res.tree;
                 tree.sort_children(self.metric);
-                self.tree = Some(tree);
-                self.generation += 1;
+                self.full_tree = Some(tree);
                 self.view_root = ROOT;
                 self.selected = Some(ROOT);
                 self.tree_view.reset();
-                self.treemap_cache = None;
-                self.largest = None;
+                self.apply_filter();
                 self.notice = res.fallback_reason;
                 self.dupes_view = DupesView::default();
                 self.drives = drives::list();
@@ -198,6 +207,10 @@ impl App {
         for a in actions {
             match a {
                 Action::Select(n, reveal) => {
+                    // Items inside hidden system folders aren't in the displayed tree.
+                    if tree.ancestry(n).first() != Some(&ROOT) {
+                        continue;
+                    }
                     self.selected = Some(n);
                     if reveal {
                         self.tree_view.reveal(tree, n);
@@ -248,9 +261,40 @@ impl App {
         }
     }
 
+    /// Rebuilds the displayed tree from the full one, hiding system items if needed.
+    /// Node ids are shared between the two, so the view and selection carry over.
+    fn apply_filter(&mut self) {
+        let Some(full) = &self.full_tree else { return };
+        let mut tree = full.clone();
+        self.hidden_bytes = 0;
+        if !self.show_system {
+            for n in disk_sweep::safety::system_nodes(&tree) {
+                if tree.ancestry(n).first() == Some(&ROOT) {
+                    self.hidden_bytes += tree.node(n).alloc;
+                    tree.remove(n);
+                }
+            }
+        }
+        let attached = |n: u32| tree.ancestry(n).first() == Some(&ROOT);
+        if !attached(self.view_root) {
+            self.view_root = ROOT;
+        }
+        if let Some(sel) = self.selected
+            && !attached(sel)
+        {
+            self.selected = Some(self.view_root);
+        }
+        self.tree = Some(tree);
+        self.generation += 1;
+        self.treemap_cache = None;
+        self.largest = None;
+        self.app_sizes = None;
+        self.tree_view.invalidate();
+    }
+
     /// Syncs the tree with the disk after a removal.
     fn refresh_paths(&mut self, paths: Vec<PathBuf>) {
-        let Some(tree) = &mut self.tree else { return };
+        let Some(tree) = &mut self.full_tree else { return };
         let mut changed = false;
         for p in paths {
             let Some(node) = tree.find(&p) else { continue };
@@ -267,23 +311,9 @@ impl App {
                     changed = true;
                 }
         }
-        if !changed {
-            return;
+        if changed {
+            self.apply_filter();
         }
-        let attached = |n: u32| tree.ancestry(n).first() == Some(&ROOT);
-        if !attached(self.view_root) {
-            self.view_root = ROOT;
-        }
-        if let Some(sel) = self.selected
-            && !attached(sel)
-        {
-            self.selected = Some(self.view_root);
-        }
-        self.generation += 1;
-        self.treemap_cache = None;
-        self.largest = None;
-        self.app_sizes = None;
-        self.tree_view.invalidate();
     }
 
     fn app_sizes(&mut self) -> &[(u64, bool)] {
@@ -314,6 +344,9 @@ impl App {
             return;
         }
         self.metric = m;
+        if let Some(t) = &mut self.full_tree {
+            t.sort_children(m);
+        }
         if let Some(t) = &mut self.tree {
             t.sort_children(m);
         }
@@ -354,6 +387,14 @@ impl App {
             ui.selectable_value(&mut m, Metric::Logical, "File size")
                 .on_hover_text("Logical length of files, as Explorer's \"Size\" shows it");
             self.set_metric(m);
+            ui.separator();
+            if ui
+                .checkbox(&mut self.show_system, "Show Windows & system files")
+                .on_hover_text("Windows, the page and hibernation files, restore points, boot and recovery folders. Hidden by default so the map shows your own data.")
+                .changed()
+            {
+                self.apply_filter();
+            }
         });
     }
 
@@ -384,6 +425,15 @@ impl App {
                 format_size(tree.value(self.view_root, self.metric)),
                 format_count(tree.node(self.view_root).files)
             ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = |d: u16| if d == 0 { "Every file".to_string() } else if d == 1 { "1 level".to_string() } else { format!("{d} levels") };
+                egui::ComboBox::from_id_salt("detail").selected_text(label(self.detail)).width(96.0).show_ui(ui, |ui| {
+                    for d in [1u16, 2, 3, 4, 0] {
+                        ui.selectable_value(&mut self.detail, d, label(d));
+                    }
+                });
+                ui.weak("Detail").on_hover_text("How many folder levels the treemap opens. Deeper folders are shown as one block.");
+            });
         });
     }
 
@@ -518,6 +568,9 @@ impl App {
                     format_count(root.dirs),
                     format_size(root.alloc),
                 ));
+                if self.hidden_bytes > 0 {
+                    ui.weak(format!("·  {} of Windows & system files hidden", format_size(self.hidden_bytes)));
+                }
                 if t.unreadable > 0 {
                     ui.weak(format!("·  {} folders unreadable", format_count(t.unreadable)));
                 }
@@ -692,10 +745,11 @@ impl eframe::App for App {
             });
             ui.separator();
             if self.main_view != MainView::Treemap {
-                let tree = self.tree.as_ref().unwrap();
+                // Suggestions and duplicates look everywhere, including system areas (Temp, update cache).
+                let full = self.full_tree.as_ref().unwrap();
                 let out = match self.main_view {
-                    MainView::Suggestions => self.suggest_view.show(ui, tree, self.generation, self.metric, &self.rules),
-                    _ => self.dupes_view.show(ui, tree, self.generation, self.view_root),
+                    MainView::Suggestions => self.suggest_view.show(ui, full, self.generation, self.metric, &self.rules),
+                    _ => self.dupes_view.show(ui, full, self.generation, self.view_root),
                 };
                 match out {
                     Some(cleanup_view::Out::Select(n)) => actions.push(Action::Select(n, true)),
@@ -717,6 +771,7 @@ impl eframe::App for App {
                         self.generation,
                         self.view_root,
                         self.metric,
+                        self.detail,
                         self.selected,
                         &mut self.treemap_cache,
                         &mut self.menu_node,
