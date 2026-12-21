@@ -5,6 +5,7 @@ mod apps_view;
 mod cleanup_view;
 mod fonts;
 mod removal_ui;
+mod titlebar;
 mod tree_view;
 mod treemap_view;
 

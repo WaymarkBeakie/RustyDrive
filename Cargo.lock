@@ -2845,6 +2845,7 @@ dependencies = [
  "blake3",
  "eframe",
  "embed-manifest",
+ "raw-window-handle",
  "rayon",
  "rfd",
  "windows-sys 0.101.0",
