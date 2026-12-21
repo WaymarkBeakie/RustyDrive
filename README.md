@@ -26,7 +26,7 @@ files, folders, or entire applications along with everything they leave behind.
 | 🗑 **Safe removal** | Uses the Recycle Bin by default, with permanent delete optional. A built-in rule set refuses to touch Windows, boot files, profile roots, Store apps and other critical locations. |
 | 📦 **Full uninstaller** | Runs the app's own uninstaller (and tracks any copies of itself it relaunches), then searches for leftovers: folders, registry keys, startup entries, file associations, COM registrations, services, scheduled tasks, shortcuts and firewall rules. |
 | 💡 **Cleanup suggestions** | Finds caches, temp files, crash dumps, Windows Update leftovers, shader caches, package-manager caches, stale build output, old installers and large untouched files. |
-| ⧉ **Real duplicate detection** | Compares file contents, not names or sizes: exact size, then a partial BLAKE3 hash, then a full BLAKE3 hash. Also finds whole duplicate folders. |
+| ⧉ **Real duplicate detection** | Compares file contents, not names or sizes: exact size, then a partial BLAKE3 hash, then a full BLAKE3 hash. Also finds whole duplicate folders, then picks the best copy to keep and removes the rest in one click. |
 
 ---
 
@@ -103,6 +103,16 @@ flowchart LR
 - **OneDrive online-only files** are skipped, so nothing gets downloaded.
 - A duplicate nested inside an already-reported duplicate folder isn't listed twice.
 - Copies that belong to **installed software** (Python environments, `node_modules`, Program Files, AppData, game libraries, model caches) are flagged ⚠ and never auto-selected.
+
+### One-click cleanup
+
+The Duplicates tab opens with a single summary, *"You can free up 22.5 GB"*, and one button. The full list stays hidden behind *Show me what will be removed*. To keep that button safe for anyone to press, a copy is only selected automatically when:
+
+- it's a **personal file**: photos, video, music, documents, archives or ISOs, or a folder made only of those;
+- it's **not part of a program or project**: not beside an `.exe`/`.dll`, not in a hidden tool folder like `.cache`, and not inside a git, Cargo, npm, Python, Unreal, Unity or Visual Studio project;
+- the copies **aren't kept together on purpose**. A sample pack that ships the same loop in two subfolders is left alone, unless one copy is plainly named `- Copy` or `(2)`, or sits in Downloads or Temp.
+
+From each group it keeps the **best guess at the original**: the copy with the original name rather than `photo - Copy.jpg` or `photo (2).jpg`, and outside Downloads, Temp, the Recycle Bin and backup folders. Ties go to the shortest path, then the oldest copy. Expanding a group says why that copy was kept. Everything else can still be ticked by hand.
 - **Right before deletion**, each marked copy is compared byte-for-byte with the copy being kept. If they differ, or the kept copy is gone, it is skipped. At least one copy of every group is always kept.
 
 ---
@@ -166,6 +176,7 @@ cargo clippy --all-targets
 cargo run --release --example scan_cli -- --walk D:\SomeFolder    # headless scan, no admin needed
 cargo run --release --example leftovers_dry_run -- "obs studio"   # read-only: what an uninstall would offer
 cargo run --release --example suggest_cli -- D:\ --dupes          # read-only: suggestions and duplicates
+cargo run --release --example suggest_cli -- D:\ --dupes --plan   # also print what one-click cleanup would remove
 cargo run --release --example e2e_fake_app                        # installs a fake app, uninstalls it, verifies cleanup
 ```
 
