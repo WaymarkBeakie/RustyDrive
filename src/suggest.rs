@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn finds_build_output_but_not_source() {
-        let d = std::env::temp_dir().join(format!("disk_sweep_suggest_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rustydrive_suggest_{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         let rust = d.join("proj_rust");
         fs::create_dir_all(rust.join(r"target\debug")).unwrap();

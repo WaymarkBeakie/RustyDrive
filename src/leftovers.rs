@@ -869,7 +869,7 @@ pub fn remove(items: Vec<Leftover>, label: &str, permanent: bool, progress: &dyn
         outcomes.push(Outcome { item: l, result });
     }
     let header = format!(
-        "Disk Sweep removal log: {label}\r\n{}\r\nFiles were {}.\r\nDouble-click a .reg file to restore registry entries; import a .xml with Task Scheduler.\r\n\r\n",
+        "RustyDrive removal log: {label}\r\n{}\r\nFiles were {}.\r\nDouble-click a .reg file to restore registry entries; import a .xml with Task Scheduler.\r\n\r\n",
         remove::timestamp(),
         if permanent { "deleted permanently" } else { "moved to the Recycle Bin" }
     );

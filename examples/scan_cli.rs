@@ -3,9 +3,9 @@
 //!   cargo run --release --example scan_cli -- C:\            (MFT; needs an elevated shell)
 //!   cargo run --release --example scan_cli -- --walk D:\Games (directory walk)
 
-use disk_sweep::scan::{self, Progress};
-use disk_sweep::tree::{Metric, ROOT};
-use disk_sweep::{format_count, format_size};
+use rustydrive::scan::{self, Progress};
+use rustydrive::tree::{Metric, ROOT};
+use rustydrive::{format_count, format_size};
 use std::path::PathBuf;
 
 fn main() {
@@ -42,7 +42,7 @@ fn main() {
         format_size(root.size),
         t.unreadable,
     );
-    if let Some((total, free)) = disk_sweep::drives::space(&target) {
+    if let Some((total, free)) = rustydrive::drives::space(&target) {
         println!("volume: {} used of {}", format_size(total - free), format_size(total));
     }
     println!("\nlargest top-level items:");

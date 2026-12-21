@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn deletes_only_verified_copies() {
-        let d = std::env::temp_dir().join(format!("disk_sweep_bulk_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rustydrive_bulk_{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();

@@ -1,6 +1,6 @@
 //! Read-only: lists installed apps, then shows what the leftover finder would offer for one.
 //!   cargo run --release --example leftovers_dry_run -- "app name substring"
-use disk_sweep::{apps, format_size, leftovers};
+use rustydrive::{apps, format_size, leftovers};
 
 fn main() {
     let query = std::env::args().nth(1).unwrap_or_default().to_lowercase();

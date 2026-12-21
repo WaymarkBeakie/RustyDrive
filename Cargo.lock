@@ -737,19 +737,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
-name = "disk-sweep"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "eframe",
- "embed-manifest",
- "rayon",
- "rfd",
- "windows-sys 0.101.0",
- "winreg",
-]
-
-[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2850,6 +2837,19 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rustydrive"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "eframe",
+ "embed-manifest",
+ "rayon",
+ "rfd",
+ "windows-sys 0.101.0",
+ "winreg",
+]
 
 [[package]]
 name = "scoped-tls"

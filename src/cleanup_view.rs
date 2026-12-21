@@ -1,12 +1,12 @@
 //! The "Cleanup suggestions" and "Duplicates" views shown in the main area.
 
 use crate::removal_ui::BulkRequest;
-use disk_sweep::bulk::BulkItem;
-use disk_sweep::dupes::{self, DupResult, Group, Keep, Options};
-use disk_sweep::safety::Rules;
-use disk_sweep::suggest::{self, Risk, Suggestion};
-use disk_sweep::tree::{Metric, ROOT, Tree};
-use disk_sweep::{format_count, format_size};
+use rustydrive::bulk::BulkItem;
+use rustydrive::dupes::{self, DupResult, Group, Keep, Options};
+use rustydrive::safety::Rules;
+use rustydrive::suggest::{self, Risk, Suggestion};
+use rustydrive::tree::{Metric, ROOT, Tree};
+use rustydrive::{format_count, format_size};
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

@@ -1,9 +1,9 @@
 //! Draws the treemap, handles hover / click / double-click / right-click on it.
 
-use disk_sweep::format_size;
-use disk_sweep::kind::Kind;
-use disk_sweep::tree::{Metric, Tree};
-use disk_sweep::treemap::{self, Options, Tile, TileKind};
+use rustydrive::format_size;
+use rustydrive::kind::Kind;
+use rustydrive::tree::{Metric, Tree};
+use rustydrive::treemap::{self, Options, Tile, TileKind};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -296,7 +296,7 @@ fn tooltip(ui: &mut Ui, tree: &Tree, t: Tile, metric: Metric) {
     ui.label(format!(
         "{}  ·  {}",
         format_size(tree.value(node, metric)),
-        if n.is_dir { format!("{} files", disk_sweep::format_count(n.files)) } else { Kind::label(n.kind).to_string() }
+        if n.is_dir { format!("{} files", rustydrive::format_count(n.files)) } else { Kind::label(n.kind).to_string() }
     ));
     if let TileKind::Folder { kind } = t.kind
         && kind != Kind::Folder

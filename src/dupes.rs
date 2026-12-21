@@ -604,7 +604,7 @@ mod tests {
     use std::fs;
 
     fn sandbox(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("disk_sweep_dupes_{name}_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rustydrive_dupes_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

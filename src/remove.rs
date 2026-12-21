@@ -265,7 +265,7 @@ pub fn delete_firewall_rule(id: &str) -> Result<(), String> {
     }
 }
 
-/// `%LOCALAPPDATA%\DiskSweep\Backups\<timestamp> <label>`
+/// `%LOCALAPPDATA%\RustyDrive\Backups\<timestamp> <label>`
 pub fn backup_dir(label: &str) -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let safe: String = label
@@ -273,7 +273,7 @@ pub fn backup_dir(label: &str) -> PathBuf {
         .map(|c| if c.is_alphanumeric() || " -_.".contains(c) { c } else { '_' })
         .take(60)
         .collect();
-    let dir = base.join("DiskSweep").join("Backups").join(format!("{} {}", timestamp(), safe.trim()));
+    let dir = base.join("RustyDrive").join("Backups").join(format!("{} {}", timestamp(), safe.trim()));
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn permanent_delete_handles_readonly_and_nesting() {
-        let root = std::env::temp_dir().join(format!("disk_sweep_test_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rustydrive_test_{}", std::process::id()));
         let deep = root.join("a").join("b");
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join("x.txt"), b"hello").unwrap();
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     #[ignore = "puts a small file in the real Recycle Bin"]
     fn recycle_moves_file() {
-        let f = std::env::temp_dir().join(format!("disk_sweep_recycle_{}.txt", std::process::id()));
+        let f = std::env::temp_dir().join(format!("rustydrive_recycle_{}.txt", std::process::id()));
         fs::write(&f, b"to the bin").unwrap();
         recycle(std::slice::from_ref(&f)).unwrap();
         assert!(!f.exists());

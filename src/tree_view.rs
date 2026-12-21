@@ -1,7 +1,7 @@
 //! The folder tree list on the left: expandable rows sorted by size, virtualised for speed.
 
-use disk_sweep::format_size;
-use disk_sweep::tree::{Metric, ROOT, Tree};
+use rustydrive::format_size;
+use rustydrive::tree::{Metric, ROOT, Tree};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 
@@ -107,7 +107,7 @@ impl TreeView {
                         painter.text(
                             pos2(x, rect.center().y),
                             Align2::LEFT_CENTER,
-                            format!("… {} more smaller items", disk_sweep::format_count(hidden as u64)),
+                            format!("… {} more smaller items", rustydrive::format_count(hidden as u64)),
                             FontId::proportional(12.5),
                             Color32::from_gray(130),
                         );

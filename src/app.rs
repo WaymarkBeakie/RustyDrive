@@ -5,15 +5,15 @@ use crate::cleanup_view::{self, DupesView, SuggestView};
 use crate::removal_ui::{DeleteRequest, Removal};
 use crate::tree_view::TreeView;
 use crate::treemap_view::{self, MenuAction};
-use disk_sweep::apps::{self, InstalledApp};
-use disk_sweep::drives::{self, DriveInfo};
-use disk_sweep::leftovers::Target as LeftoverTarget;
-use disk_sweep::safety::Rules;
-use disk_sweep::{remove, walk};
-use disk_sweep::kind::Kind;
-use disk_sweep::scan::{self, Progress, ScanResult};
-use disk_sweep::tree::{Metric, ROOT, ScanSource, Tree};
-use disk_sweep::{format_count, format_size};
+use rustydrive::apps::{self, InstalledApp};
+use rustydrive::drives::{self, DriveInfo};
+use rustydrive::leftovers::Target as LeftoverTarget;
+use rustydrive::safety::Rules;
+use rustydrive::{remove, walk};
+use rustydrive::kind::Kind;
+use rustydrive::scan::{self, Progress, ScanResult};
+use rustydrive::tree::{Metric, ROOT, ScanSource, Tree};
+use rustydrive::{format_count, format_size};
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -138,7 +138,7 @@ impl App {
             suggest_view: SuggestView::default(),
             dupes_view: DupesView::default(),
         };
-        // `disk-sweep --scan C:\` or `--scan D:\Some\Folder` starts scanning at launch.
+        // `RustyDrive --scan C:\` or `--scan D:\Some\Folder` starts scanning at launch.
         let args: Vec<String> = std::env::args().collect();
         if let Some(i) = args.iter().position(|a| a == "--scan")
             && let Some(target) = args.get(i + 1) {
@@ -268,7 +268,7 @@ impl App {
         let mut tree = full.clone();
         self.hidden_bytes = 0;
         if !self.show_system {
-            for n in disk_sweep::safety::system_nodes(&tree) {
+            for n in rustydrive::safety::system_nodes(&tree) {
                 if tree.ancestry(n).first() == Some(&ROOT) {
                     self.hidden_bytes += tree.node(n).alloc;
                     tree.remove(n);
@@ -358,7 +358,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         let scanning = self.running.is_some();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Disk Sweep").strong().size(16.0));
+            ui.label(RichText::new("RustyDrive").strong().size(16.0));
             ui.separator();
             let current = self.drives.get(self.drive).map(|d| d.title()).unwrap_or_else(|| "No drives".into());
             ui.add_enabled_ui(!scanning, |ui| {

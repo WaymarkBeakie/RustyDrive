@@ -1,5 +1,5 @@
 [package]
-name = "disk-sweep"
+name = "rustydrive"
 version = "0.1.0"
 edition = "2024"
 
@@ -15,7 +15,7 @@ winreg = "0.56.0"
 embed-manifest = "1.5.1"
 
 [[bin]]
-name = "disk-sweep"
+name = "RustyDrive"
 path = "src/main.rs"
 test = false
 
