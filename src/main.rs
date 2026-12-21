@@ -42,7 +42,13 @@ fn run(renderer: Renderer) -> Result<(), String> {
     eframe::run_native(
         "RustyDrive",
         options,
-        Box::new(move |cc| Ok(Box::new(startup::Opened::new(app::App::new(cc), renderer)))),
+        Box::new(move |cc| {
+            if let Some(rs) = &cc.wgpu_render_state {
+                let i = rs.adapter.get_info();
+                startup::log(&format!("using {} through {:?} ({:?}, driver {} {})", i.name, i.backend, i.device_type, i.driver, i.driver_info));
+            }
+            Ok(Box::new(startup::Opened::new(app::App::new(cc), renderer)))
+        }),
     )
     .map_err(|e| e.to_string())
 }

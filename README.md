@@ -51,8 +51,8 @@ cargo build --release
 
 `RustyDrive.exe` is fully self-contained (about 12 MB): it doesn't need Rust or the Visual C++
 runtime, so you can copy that one file to another PC and run it. On older PCs whose graphics
-driver can't handle it (or crashes), it falls back to Windows' built-in software renderer, then
-OpenGL. If none of those work it says so. Every start is logged to
+driver can't handle it (or crashes), it tries DirectX 12, Vulkan, OpenGL and finally Windows'
+built-in software renderer, and remembers which one worked. If none of them do, it says so. Every start is logged to
 `%LOCALAPPDATA%\RustyDrive\startup.log`, along with the Windows version and graphics driver.
 
 It asks for administrator rights on launch, since reading the MFT needs them. You can also

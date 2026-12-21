@@ -1,7 +1,7 @@
 //! Getting a window on screen on any PC.
 //!
-//! Older laptops often lack the DirectX 12 / Vulkan / OpenGL 3.3 support wgpu needs, and some
-//! old graphics drivers crash the process outright while being probed. So the exe starts as a
+//! Older laptops often lack the DirectX 12 / Vulkan / OpenGL support wgpu needs, and some old
+//! graphics drivers crash the process outright while being probed. So the exe starts as a
 //! small launcher that runs the app itself as a child process, one renderer at a time, until
 //! one gets a window open. Each attempt needs its own process anyway: winit allows only one
 //! event loop per process. Everything is logged, since there is no console.
@@ -19,30 +19,36 @@ const CLOSED: &str = "closed by the user";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Renderer {
-    /// The graphics card, through DirectX 12, Vulkan or OpenGL.
-    Gpu,
-    /// Windows' built-in software renderer (WARP), present on every Windows 10/11 PC.
-    Software,
-    /// OpenGL through egui's own glow backend, for drivers wgpu won't use.
+    /// The graphics card through DirectX 12: the most reliable choice on Windows.
+    Dx12,
+    /// The graphics card through Vulkan.
+    Vulkan,
+    /// The graphics card through OpenGL (egui's own glow backend).
     OpenGl,
+    /// Windows' built-in software renderer (WARP): works everywhere, but slow.
+    Software,
 }
 
+/// Fastest first. Each graphics API gets its own attempt because old drivers can crash in one
+/// (often Vulkan or OpenGL) even when another works, and wgpu would otherwise start them all.
+const ORDER: [Renderer; 4] = [Renderer::Dx12, Renderer::Vulkan, Renderer::OpenGl, Renderer::Software];
+
 impl Renderer {
+    fn parse(s: &str) -> Option<Self> {
+        ORDER.into_iter().find(|r| r.name() == s.trim())
+    }
+
     /// The renderer this process should use, or None for the launcher.
     pub fn for_this_process() -> Option<Self> {
-        match std::env::var(ENV).as_deref() {
-            Ok("gpu") => Some(Renderer::Gpu),
-            Ok("software") => Some(Renderer::Software),
-            Ok("opengl") => Some(Renderer::OpenGl),
-            _ => None,
-        }
+        std::env::var(ENV).ok().and_then(|v| Self::parse(&v))
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Renderer::Gpu => "gpu",
-            Renderer::Software => "software",
+            Renderer::Dx12 => "dx12",
+            Renderer::Vulkan => "vulkan",
             Renderer::OpenGl => "opengl",
+            Renderer::Software => "software",
         }
     }
 
@@ -52,40 +58,55 @@ impl Renderer {
             return;
         }
         options.renderer = eframe::Renderer::Wgpu;
-        let base = WgpuSetupCreateNew::without_display_handle();
+        let (backends, software) = match self {
+            Renderer::Vulkan => (wgpu::Backends::VULKAN, false),
+            Renderer::Software => (wgpu::Backends::DX12, true),
+            _ => (wgpu::Backends::DX12, false),
+        };
         let mut setup = WgpuSetupCreateNew {
             // egui only draws flat shapes and text: ask for no more than old hardware offers.
-            device_descriptor: Arc::new(|adapter| {
-                let base = if adapter.get_info().backend == wgpu::Backend::Gl {
-                    wgpu::Limits::downlevel_webgl2_defaults()
-                } else {
-                    wgpu::Limits::downlevel_defaults()
-                };
-                wgpu::DeviceDescriptor {
-                    label: Some("RustyDrive"),
-                    required_limits: base.using_resolution(adapter.limits()),
-                    ..Default::default()
-                }
+            device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
+                label: Some("RustyDrive"),
+                required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                ..Default::default()
             }),
-            ..base
-        };
-        if self == Renderer::Software {
-            setup.instance_descriptor.backends = wgpu::Backends::DX12;
-            setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+            // A real graphics card, unless asked for the software one, so a slow fallback is
+            // never picked by accident.
+            native_adapter_selector: Some(Arc::new(move |adapters, surface| {
+                let usable = |a: &&wgpu::Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
+                let rank = |a: &wgpu::Adapter| match a.get_info().device_type {
+                    wgpu::DeviceType::DiscreteGpu => 0,
+                    wgpu::DeviceType::IntegratedGpu => 1,
+                    _ => 2,
+                };
                 adapters
                     .iter()
-                    .find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu && surface.is_none_or(|s| a.is_surface_supported(s)))
+                    .filter(usable)
+                    .filter(|a| (a.get_info().device_type == wgpu::DeviceType::Cpu) == software)
+                    .min_by_key(|a| rank(a))
                     .cloned()
-                    .ok_or_else(|| "no software renderer (WARP) available".to_string())
-            }));
-        }
+                    .ok_or_else(|| if software { "no software renderer (WARP) available" } else { "no graphics card found for this API" }.to_string())
+            })),
+            ..WgpuSetupCreateNew::without_display_handle()
+        };
+        setup.instance_descriptor.backends = backends;
         options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
     }
 }
 
-fn log_path() -> PathBuf {
+fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("RustyDrive").join("startup.log")
+    base.join("RustyDrive")
+}
+
+/// The renderer that last opened a window and the graphics drivers at the time. It is tried
+/// first next time, so a PC whose driver crashes doesn't go through the crash on every start.
+fn remembered_path() -> PathBuf {
+    data_dir().join("renderer.txt")
+}
+
+fn log_path() -> PathBuf {
+    data_dir().join("startup.log")
 }
 
 pub fn log(line: &str) {
@@ -124,7 +145,12 @@ pub fn launch() -> ! {
         std::process::exit(1);
     };
     let mut failures = Vec::new();
-    for renderer in [Renderer::Gpu, Renderer::Software, Renderer::OpenGl] {
+    // Forgotten when the graphics driver changes: an update may fix what crashed before.
+    let remembered = std::fs::read_to_string(remembered_path())
+        .ok()
+        .and_then(|s| s.split_once('\n').filter(|(_, drivers)| *drivers == graphics()).and_then(|(name, _)| Renderer::parse(name)));
+    let order: Vec<Renderer> = remembered.into_iter().chain(ORDER.into_iter().filter(|r| Some(*r) != remembered)).collect();
+    for renderer in order {
         let before = std::fs::metadata(log_path()).map(|m| m.len()).unwrap_or(0);
         let status = match std::process::Command::new(&exe).args(std::env::args_os().skip(1)).env(ENV, renderer.name()).status() {
             Ok(s) => s,
@@ -191,6 +217,21 @@ fn system_info() -> String {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let get = |path: &str, name: &str| hklm.open_subkey(path).and_then(|k| k.get_value::<String, _>(name)).unwrap_or_default();
     let nt = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    format!(
+        "Windows: {} {} build {}. CPU: {}. Graphics: {}.",
+        get(nt, "ProductName"),
+        get(nt, "DisplayVersion"),
+        get(nt, "CurrentBuild"),
+        get(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").trim(),
+        graphics()
+    )
+}
+
+/// Graphics adapters and driver versions, from the display adapter driver keys.
+fn graphics() -> String {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let mut gpus = Vec::new();
     if let Ok(class) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}") {
         for name in class.enum_keys().flatten().filter(|n| n.chars().all(|c| c.is_ascii_digit())) {
@@ -203,14 +244,7 @@ fn system_info() -> String {
             }
         }
     }
-    format!(
-        "Windows: {} {} build {}. CPU: {}. Graphics: {}.",
-        get(nt, "ProductName"),
-        get(nt, "DisplayVersion"),
-        get(nt, "CurrentBuild"),
-        get(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").trim(),
-        if gpus.is_empty() { "unknown".to_string() } else { gpus.join(", ") }
-    )
+    if gpus.is_empty() { "unknown".to_string() } else { gpus.join(", ") }
 }
 
 /// Wraps the app to note in the log once the first frame has been drawn.
@@ -232,6 +266,7 @@ impl<A: eframe::App> eframe::App for Opened<A> {
         if !self.logged {
             self.logged = true;
             log(&format!("{OPENED} with the {} renderer", self.renderer.name()));
+            let _ = std::fs::write(remembered_path(), format!("{}\n{}", self.renderer.name(), graphics()));
         }
     }
 
