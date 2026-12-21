@@ -64,6 +64,8 @@ pub struct Member {
     pub path: PathBuf,
     /// Last modified, Unix seconds.
     pub modified: u32,
+    /// Why this copy must not be removed automatically (part of a program or project).
+    pub protected: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -224,7 +226,16 @@ pub fn find(tree: &Tree, scope: u32, opt: &Options, prog: &Progress) -> Result<D
     let hashes: HashMap<u32, (Hash, FileId)> = hashed.into_iter().filter_map(|(f, h)| h.map(|h| (f, h))).collect();
 
     prog.set_phase("Matching");
-    let member = |n: u32| Member { node: n, path: tree.path(n), modified: tree.node(n).modified };
+    let mut project_memo: HashMap<u32, bool> = HashMap::new();
+    let mut member = |n: u32| {
+        let path = tree.path(n);
+        let protected = fragile(&path)
+            .or_else(|| in_hidden_folder(&path).then_some("inside a hidden folder used by a program"))
+            .or_else(|| in_project(tree, n, &mut project_memo).then_some("part of a code or game project"))
+            .or_else(|| next_to_program(tree, n).then_some("next to a program's files, which may need it"))
+            .or_else(|| (!personal(tree, n)).then_some("a program or data file, not a photo, video, song, document or archive"));
+        Member { node: n, path, modified: tree.node(n).modified, protected }
+    };
 
     // Folder groups by recursive content signature.
     let mut folder_groups: Vec<Group> = Vec::new();
@@ -268,7 +279,7 @@ pub fn find(tree: &Tree, scope: u32, opt: &Options, prog: &Progress) -> Result<D
                 size: n.size,
                 files: n.files,
                 is_folder: true,
-                members: g.into_iter().map(member).collect(),
+                members: g.into_iter().map(&mut member).collect(),
             });
         }
     }
@@ -302,7 +313,7 @@ pub fn find(tree: &Tree, scope: u32, opt: &Options, prog: &Progress) -> Result<D
             continue;
         }
         v.sort_unstable();
-        file_groups.push(Group { size, files: 1, is_folder: false, members: v.into_iter().map(member).collect() });
+        file_groups.push(Group { size, files: 1, is_folder: false, members: v.into_iter().map(&mut member).collect() });
     }
 
     folder_groups.sort_by_key(|g| std::cmp::Reverse(g.wasted()));
@@ -549,6 +560,8 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> Result<usize, String> {
 /// Picks which member of a group to keep under a strategy; the rest are the deletable copies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Keep {
+    /// Best guess at the original: see [`keep_score`].
+    Smart,
     Oldest,
     Newest,
     ShortestPath,
@@ -580,16 +593,195 @@ pub fn fragile(path: &Path) -> Option<&'static str> {
     RULES.iter().find(|(pat, _)| p.contains(pat)).map(|(_, why)| *why)
 }
 
+/// Files that mark a folder as a project; copies inside one may be needed by it.
+const PROJECT_MARKERS: &[&str] = &[
+    ".git", "cargo.toml", "package.json", "pyproject.toml", "requirements.txt", "cmakelists.txt", "makefile",
+    "build.gradle", "pom.xml", "go.mod", ".godot", "project.godot", "assets", "projectsettings",
+];
+const PROJECT_EXTS: &[&str] = &[".uproject", ".uplugin", ".sln", ".csproj", ".vcxproj", ".xcodeproj", ".blend1"];
+
+/// Whether some folder above `n` looks like a software or game project.
+fn in_project(tree: &Tree, n: u32, memo: &mut HashMap<u32, bool>) -> bool {
+    let mut cur = tree.node(n).parent;
+    let mut seen = Vec::new();
+    let mut result = false;
+    while cur != crate::tree::NONE {
+        if let Some(&v) = memo.get(&cur) {
+            result = v;
+            break;
+        }
+        seen.push(cur);
+        let is_project = tree.children(cur).iter().any(|&c| {
+            let name = tree.name(c).to_ascii_lowercase();
+            // Unity projects have both Assets and ProjectSettings; "assets" alone is too common.
+            (PROJECT_MARKERS.contains(&name.as_str()) && name != "assets" && name != "projectsettings")
+                || PROJECT_EXTS.iter().any(|e| name.ends_with(e))
+        }) || (tree.children(cur).iter().any(|&c| tree.name(c).eq_ignore_ascii_case("assets"))
+            && tree.children(cur).iter().any(|&c| tree.name(c).eq_ignore_ascii_case("projectsettings")));
+        if is_project {
+            result = true;
+            break;
+        }
+        if cur == ROOT {
+            break;
+        }
+        cur = tree.node(cur).parent;
+    }
+    for s in seen {
+        memo.insert(s, result);
+    }
+    result
+}
+
+/// Folders like `.cache` or `.uvcache` belong to tools, which expect their files to stay put.
+fn in_hidden_folder(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+}
+
+/// A file in the same folder as an .exe or .dll is probably loaded by it (e.g. python313.zip).
+fn next_to_program(tree: &Tree, n: u32) -> bool {
+    let parent = tree.node(n).parent;
+    parent != crate::tree::NONE
+        && tree.children(parent).iter().any(|&c| {
+            let name = tree.name(c).to_ascii_lowercase();
+            !tree.node(c).is_dir && (name.ends_with(".exe") || name.ends_with(".dll"))
+        })
+}
+
+fn personal_file(name: &str) -> bool {
+    use crate::kind::Kind;
+    matches!(Kind::classify(name, false), Kind::Video | Kind::Image | Kind::Audio | Kind::Archive | Kind::Document)
+        || name.to_ascii_lowercase().ends_with(".iso")
+}
+
+/// Whether a node is the user's own media or documents: the only things removed without asking.
+/// A folder counts when everything in it is; a stray readme or cover image is fine.
+fn personal(tree: &Tree, n: u32) -> bool {
+    if !tree.node(n).is_dir {
+        return personal_file(tree.name(n));
+    }
+    let mut stack = vec![n];
+    while let Some(cur) = stack.pop() {
+        for &c in tree.children(cur) {
+            if tree.node(c).is_dir {
+                stack.push(c);
+            } else if !personal_file(tree.name(c)) && !is_harmless_extra(tree.name(c)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn is_harmless_extra(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["desktop.ini", "thumbs.db", ".ds_store"].contains(&n.as_str()) || [".nfo", ".url", ".cue", ".m3u", ".lrc", ".srt", ".txt", ".md"].iter().any(|e| n.ends_with(e))
+}
+
+fn looks_like_copy(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(&n);
+    stem.ends_with(" - copy")
+        || stem.contains(" - copy (")
+        || stem.starts_with("copy of ")
+        || stem.ends_with(" copy")
+        || stem.ends_with("_copy")
+        || stem.ends_with("(copy)")
+        || (stem.ends_with(')') && stem.rsplit_once(" (").is_some_and(|(_, d)| {
+            let d = d.trim_end_matches(')');
+            (1..=2).contains(&d.len()) && d.chars().all(|c| c.is_ascii_digit())
+        }))
+}
+
+/// Higher = more likely the copy worth keeping.
+pub fn keep_score(m: &Member) -> i32 {
+    let p = format!("{}\\", safety::norm(&m.path));
+    let name = m.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut score = 0;
+    if m.protected.is_some() {
+        score += 10_000; // never the one to go
+    }
+    if looks_like_copy(&name) {
+        score -= 200;
+    }
+    for (pat, pts) in [
+        ("\\$recycle.bin\\", -150),
+        ("\\temp\\", -80),
+        ("\\downloads\\", -60),
+        ("\\backup", -40),
+        ("\\old\\", -40),
+        ("\\archive", -30),
+        ("\\desktop\\", -15),
+        ("\\documents\\", 40),
+        ("\\pictures\\", 40),
+        ("\\music\\", 40),
+        ("\\videos\\", 40),
+    ] {
+        if p.contains(pat) {
+            score += pts;
+        }
+    }
+    score - 3 * m.path.components().count() as i32
+}
+
 pub fn keeper(g: &Group, k: Keep) -> usize {
     let idx = 0..g.members.len();
     let m = &g.members;
     match k {
+        Keep::Smart => idx.max_by_key(|&i| (keep_score(&m[i]), std::cmp::Reverse(m[i].modified.max(1)), std::cmp::Reverse(m[i].path.as_os_str().len()))),
         Keep::Oldest => idx.min_by_key(|&i| (m[i].modified.max(1), m[i].path.as_os_str().len())),
         Keep::Newest => idx.max_by_key(|&i| (m[i].modified, std::cmp::Reverse(m[i].path.as_os_str().len()))),
         Keep::ShortestPath => idx.min_by_key(|&i| (m[i].path.as_os_str().len(), m[i].modified)),
         Keep::LongestPath => idx.max_by_key(|&i| (m[i].path.as_os_str().len(), std::cmp::Reverse(m[i].modified))),
     }
     .unwrap_or(0)
+}
+
+/// Whether the extra copies can be removed without asking. False when every copy sits inside
+/// one collection (a sample pack that ships the same loop in two folders), unless one is
+/// plainly named as a copy or sits in Downloads/Temp.
+pub fn auto_safe(g: &Group) -> bool {
+    let name = |m: &Member| m.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if g.members.iter().any(|m| looks_like_copy(&name(m))) {
+        return true;
+    }
+    if g.members.iter().any(|m| {
+        let p = format!("{}\\", safety::norm(&m.path));
+        ["\\downloads\\", "\\temp\\", "\\$recycle.bin\\"].iter().any(|x| p.contains(x))
+    }) {
+        return true;
+    }
+    let comps: Vec<Vec<String>> = g
+        .members
+        .iter()
+        .map(|m| m.path.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect())
+        .collect();
+    let common = (0..comps[0].len()).take_while(|&i| comps.iter().all(|c| c.get(i) == comps[0].get(i))).count();
+    // e.g. ["d:", "\\", "music"]: one folder below the drive is broad enough.
+    if common <= 3 {
+        return true;
+    }
+    let last = comps[0][common - 1].as_str();
+    const LIBRARIES: &[&str] = &["downloads", "documents", "pictures", "music", "videos", "desktop", "onedrive"];
+    LIBRARIES.contains(&last) || (common == 4 && comps[0][2] == "users")
+}
+
+/// Plain-language reason the smart pick kept member `k` over the others.
+pub fn keep_reason(g: &Group, k: usize) -> &'static str {
+    let kept = &g.members[k];
+    let others = g.members.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, m)| m);
+    let name = |m: &Member| m.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if kept.protected.is_some() {
+        "it is used by a program or project"
+    } else if others.clone().any(|m| looks_like_copy(&name(m))) && !looks_like_copy(&name(kept)) {
+        "it has the original name; the others are named like copies"
+    } else if others.clone().any(|m| keep_score(m) < keep_score(kept) - 20) {
+        "it is in a better place (not Downloads, Temp or a backup folder)"
+    } else if others.clone().any(|m| m.path.components().count() > kept.path.components().count()) {
+        "it has the shortest path"
+    } else {
+        "it is the oldest copy"
+    }
 }
 
 /// Total wasted space across groups, by the metric the scan sorted on.
@@ -680,6 +872,34 @@ mod tests {
         assert!(fragile(Path::new(r"D:\x\.venv\Lib\site-packages\torch\lib\a.dll")).is_some());
         assert!(fragile(Path::new(r"C:\Program Files\App\a.dll")).is_some());
         assert!(fragile(Path::new(r"D:\Photos\2024\img.jpg")).is_none());
+
+        // Smart pick: the original name wins over "copy"-named files and Downloads.
+        let mem = |p: &str| Member { node: 0, path: PathBuf::from(p), modified: 100, protected: None };
+        let g = Group {
+            size: 1,
+            files: 1,
+            is_folder: false,
+            members: vec![
+                mem(r"C:\Users\dad\Downloads\holiday.jpg"),
+                mem(r"C:\Users\dad\Pictures\Trip\holiday - Copy.jpg"),
+                mem(r"C:\Users\dad\Pictures\Trip\holiday.jpg"),
+                mem(r"C:\Users\dad\Pictures\Trip\holiday (2).jpg"),
+            ],
+        };
+        assert_eq!(keeper(&g, Keep::Smart), 2);
+        assert!(looks_like_copy("report (1).pdf") && !looks_like_copy("Song (Live).mp3") && !looks_like_copy("Tax (2024).pdf"));
+        assert!(personal_file("holiday.JPG") && personal_file("song.flac") && personal_file("Win11.iso"));
+        assert!(!personal_file("cudnn64_9.dll") && !personal_file("talker.onnx.data") && !personal_file("model.ckpt"));
+        assert!(in_hidden_folder(Path::new(r"D:\VoiceLab\.uvcache\archive-v0\x\torch")));
+        assert!(!in_hidden_folder(Path::new(r"D:\Photos\2024")));
+        assert!(auto_safe(&g));
+        let pack = Group {
+            members: vec![mem(r"D:\Sounds\BossPack\Easy\V1\loop.wav"), mem(r"D:\Sounds\BossPack\Easy\V2\loop.wav")],
+            ..g.clone()
+        };
+        assert!(!auto_safe(&pack));
+        let spread = Group { members: vec![mem(r"C:\Users\dad\Pictures\a.jpg"), mem(r"C:\Users\dad\Documents\Old\a.jpg")], ..g.clone() };
+        assert!(auto_safe(&spread));
         let _ = fs::remove_dir_all(&d);
     }
 }

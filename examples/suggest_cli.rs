@@ -1,6 +1,6 @@
 //! Read-only: scans a folder or drive and prints cleanup suggestions and/or duplicates.
 //!
-//!   cargo run --release --example suggest_cli -- D:\ [--all] [--dupes] [--no-suggest]
+//!   cargo run --release --example suggest_cli -- D:\ [--all] [--dupes [--plan]] [--no-suggest]
 
 use rustydrive::dupes::{self, Options};
 use rustydrive::safety::Rules;
@@ -65,6 +65,20 @@ fn main() {
             );
             for m in &g.members {
                 println!("      {}", m.path.display());
+            }
+        }
+        // What the one-click "Remove extra copies" would do.
+        if args.iter().any(|a| a == "--plan") {
+            let mut plan: Vec<_> = res.groups.iter().filter(|g| dupes::auto_safe(g) && g.members.iter().any(|m| m.protected.is_none())).collect();
+            plan.sort_by_key(|g| std::cmp::Reverse(g.size));
+            println!("\n=== smart plan (largest 40)");
+            for g in plan.iter().take(40) {
+                let k = dupes::keeper(g, dupes::Keep::Smart);
+                println!("\n  {} × {}  keep because {}", g.members.len(), format_size(g.size), dupes::keep_reason(g, k));
+                for (i, m) in g.members.iter().enumerate() {
+                    let tag = if i == k { "KEEP  " } else if m.protected.is_some() { "leave " } else { "REMOVE" };
+                    println!("      {tag} {}", m.path.display());
+                }
             }
         }
         // Spot-check: re-verify the top groups byte-for-byte.
