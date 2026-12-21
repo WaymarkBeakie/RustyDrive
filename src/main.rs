@@ -15,7 +15,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustyDrive")
             .with_inner_size([1440.0, 880.0])
-            .with_min_inner_size([960.0, 560.0]),
+            .with_min_inner_size([960.0, 560.0])
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon is a valid png")),
         ..Default::default()
     };
     eframe::run_native("RustyDrive", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))

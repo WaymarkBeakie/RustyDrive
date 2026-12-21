@@ -65,6 +65,7 @@ enum LeftTab {
 }
 
 pub struct App {
+    logo: egui::TextureHandle,
     drives: Vec<DriveInfo>,
     drive: usize,
     running: Option<Running>,
@@ -107,7 +108,11 @@ impl App {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         let drives = drives::list();
         let drive = drives.iter().position(|d| d.root.starts_with('C')).unwrap_or(0);
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon is a valid png");
+        let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+        let logo = cc.egui_ctx.load_texture("logo", image, egui::TextureOptions::LINEAR);
         let mut app = App {
+            logo,
             drives,
             drive,
             running: None,
@@ -624,7 +629,9 @@ impl App {
 
     fn welcome(&self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.3);
+            ui.add_space(ui.available_height() * 0.22);
+            ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(128.0, 128.0)));
+            ui.add_space(14.0);
             ui.heading("See what is filling your drive");
             ui.add_space(8.0);
             ui.label("Pick a drive above and press Scan drive, or scan a single folder.");
