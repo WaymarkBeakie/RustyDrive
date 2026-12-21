@@ -50,7 +50,9 @@ cargo build --release
 ```
 
 `RustyDrive.exe` is fully self-contained (about 12 MB): it doesn't need Rust or the Visual C++
-runtime, so you can copy that one file to another PC and run it.
+runtime, so you can copy that one file to another PC and run it. On older PCs whose graphics
+driver can't handle it, it falls back to Windows' built-in software renderer, then OpenGL. If
+none of those work it says so, and writes a log to `%LOCALAPPDATA%\RustyDrive\startup.log`.
 
 It asks for administrator rights on launch, since reading the MFT needs them. You can also
 start a scan straight away:
