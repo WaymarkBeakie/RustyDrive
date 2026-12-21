@@ -189,6 +189,8 @@ struct Job {
     generation: u64,
 }
 
+const PAGE: usize = 100;
+
 pub struct DupesView {
     min_size: u64,
     folders: bool,
@@ -200,6 +202,9 @@ pub struct DupesView {
     keep: Keep,
     filter: String,
     error: Option<String>,
+    review: bool,
+    show_untouched: bool,
+    shown: usize,
 }
 
 impl Default for DupesView {
@@ -211,11 +216,28 @@ impl Default for DupesView {
             job: None,
             result: None,
             marked: Vec::new(),
-            keep: Keep::Oldest,
+            keep: Keep::Smart,
             filter: String::new(),
             error: None,
+            review: false,
+            show_untouched: false,
+            shown: PAGE,
         }
     }
+}
+
+fn keep_label(k: Keep) -> &'static str {
+    match k {
+        Keep::Smart => "the best guess (recommended)",
+        Keep::Oldest => "the oldest copy",
+        Keep::Newest => "the newest copy",
+        Keep::ShortestPath => "the copy with the shortest path",
+        Keep::LongestPath => "the copy with the longest path",
+    }
+}
+
+fn group_name(g: &Group) -> String {
+    g.members[0].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
 impl DupesView {
@@ -253,23 +275,79 @@ impl DupesView {
         });
         self.error = None;
         self.result = None;
+        self.review = false;
+        self.shown = PAGE;
         self.job = Some(Job { progress, handle: Some(handle), generation });
     }
 
     fn auto_mark(&mut self) {
         let Some((_, res)) = &self.result else { return };
         for (g, m) in res.groups.iter().zip(self.marked.iter_mut()) {
+            if self.keep == Keep::Smart && !dupes::auto_safe(g) {
+                m.iter_mut().for_each(|x| *x = false);
+                continue;
+            }
             let k = dupes::keeper(g, self.keep);
             for (i, x) in m.iter_mut().enumerate() {
-                // Copies that belong to installed software are only ever marked by hand.
-                *x = i != k && dupes::fragile(&g.members[i].path).is_none();
+                // Copies used by programs or projects are only ever marked by hand.
+                *x = i != k && g.members[i].protected.is_none();
+            }
+        }
+        // Files inside a folder that is already going: don't count them twice, and never
+        // keep the only copy in there.
+        let doomed: Vec<String> = res
+            .groups
+            .iter()
+            .zip(self.marked.iter())
+            .filter(|(g, _)| g.is_folder)
+            .flat_map(|(g, m)| g.members.iter().zip(m.iter()).filter(|(_, x)| **x).map(|(mem, _)| format!("{}\\", rustydrive::safety::norm(&mem.path))))
+            .collect();
+        if doomed.is_empty() {
+            return;
+        }
+        let inside = |p: &std::path::Path| {
+            let p = rustydrive::safety::norm(p);
+            doomed.iter().any(|d| p.starts_with(d.as_str()))
+        };
+        for (g, m) in res.groups.iter().zip(self.marked.iter_mut()) {
+            let gone: Vec<bool> = g.members.iter().map(|mem| inside(&mem.path)).collect();
+            if !gone.iter().any(|x| *x) {
+                continue;
+            }
+            for (x, gone) in m.iter_mut().zip(&gone) {
+                if *gone {
+                    *x = false;
+                }
+            }
+            let survivors: Vec<usize> = (0..m.len()).filter(|&i| !gone[i]).collect();
+            if !survivors.is_empty() && survivors.iter().all(|&i| m[i]) {
+                let best = *survivors.iter().max_by_key(|&&i| dupes::keep_score(&g.members[i])).unwrap();
+                m[best] = false;
             }
         }
     }
 
+    fn options(&mut self, ui: &mut Ui, tree: &Tree, view_root: u32) {
+        egui::CollapsingHeader::new("Options").id_salt("dupe_opts").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Ignore files smaller than");
+                egui::ComboBox::from_id_salt("dupe_min").selected_text(format_size(self.min_size)).show_ui(ui, |ui| {
+                    for s in [0u64, 100 * 1024, 1024 * 1024, 10 * 1024 * 1024, 100 * 1024 * 1024, 1024 * 1024 * 1024] {
+                        let label = if s == 0 { "nothing (all files)".to_string() } else { format_size(s) };
+                        ui.selectable_value(&mut self.min_size, s, label);
+                    }
+                });
+            });
+            ui.checkbox(&mut self.folders, "Also find whole folders that are duplicates");
+            let here = tree.name(view_root).to_string();
+            ui.add_enabled_ui(view_root != ROOT, |ui| {
+                ui.checkbox(&mut self.only_view_root, format!("Only look inside \"{here}\" (the folder shown in the treemap)"));
+            });
+        });
+    }
+
     pub fn show(&mut self, ui: &mut Ui, tree: &Tree, generation: u64, view_root: u32) -> Option<Out> {
         let mut out = None;
-        // Finished job?
         if let Some(job) = &mut self.job {
             if job.handle.as_ref().is_some_and(|h| h.is_finished()) {
                 let gen_ = job.generation;
@@ -277,6 +355,7 @@ impl DupesView {
                     Ok(Ok(res)) => {
                         self.marked = res.groups.iter().map(|g| vec![false; g.members.len()]).collect();
                         self.result = Some((gen_, res));
+                        self.auto_mark();
                     }
                     Ok(Err(e)) => self.error = Some(e),
                     Err(_) => self.error = Some("The duplicate search crashed unexpectedly.".into()),
@@ -287,23 +366,21 @@ impl DupesView {
             }
         }
 
-        ui.heading("Duplicate files and folders");
-        ui.weak("Finds files whose contents are identical byte for byte, whatever their names: same size, then a BLAKE3 hash of the start and end, then a BLAKE3 hash of the whole file. Folders count as duplicates when everything inside them is identical. Hard links (one file with two names) and OneDrive online-only files are skipped.");
-        ui.add_space(6.0);
+        ui.heading("Duplicate files");
 
         if let Some(job) = &self.job {
             let p = &job.progress;
             let (db, tb) = (p.done_bytes.load(Ordering::Relaxed), p.total_bytes.load(Ordering::Relaxed));
             let (df, tf) = (p.done_files.load(Ordering::Relaxed), p.total_files.load(Ordering::Relaxed));
-            ui.add_space(20.0);
+            ui.add_space(30.0);
             ui.vertical_centered(|ui| {
-                ui.label(p.phase());
+                ui.label(RichText::new("Looking for identical files…").size(16.0));
+                ui.weak(p.phase());
+                ui.add_space(6.0);
                 let frac = if tb > 0 { db as f32 / tb as f32 } else if tf > 0 { df as f32 / tf as f32 } else { 0.0 };
                 ui.add(egui::ProgressBar::new(frac).show_percentage().desired_width(420.0));
                 if tb > 0 {
-                    ui.weak(format!("{} of {} read · {} of {} files", format_size(db), format_size(tb), format_count(df), format_count(tf)));
-                } else if tf > 0 {
-                    ui.weak(format!("{} of {} files", format_count(df), format_count(tf)));
+                    ui.weak(format!("{} of {} checked", format_size(db), format_size(tb)));
                 }
                 ui.add_space(8.0);
                 if ui.button("Cancel").clicked() {
@@ -313,166 +390,194 @@ impl DupesView {
             return None;
         }
 
-        // Options + start.
-        ui.horizontal(|ui| {
-            ui.label("Ignore files smaller than");
-            egui::ComboBox::from_id_salt("dupe_min").selected_text(format_size(self.min_size)).show_ui(ui, |ui| {
-                for s in [0u64, 100 * 1024, 1024 * 1024, 10 * 1024 * 1024, 100 * 1024 * 1024, 1024 * 1024 * 1024] {
-                    let label = if s == 0 { "nothing (all files)".to_string() } else { format_size(s) };
-                    ui.selectable_value(&mut self.min_size, s, label);
-                }
-            });
-            ui.checkbox(&mut self.folders, "Find duplicate folders");
-            let here = tree.name(view_root).to_string();
-            ui.add_enabled_ui(view_root != ROOT, |ui| {
-                ui.checkbox(&mut self.only_view_root, format!("Only inside \"{here}\""))
-                    .on_hover_text("The folder currently shown in the treemap");
-            });
-            let label = if self.result.is_some() { "🔍 Search again" } else { "🔍 Find duplicates" };
-            if ui.button(RichText::new(label).strong()).clicked() {
-                self.start(ui.ctx(), tree, generation, view_root);
-            }
-        });
         if let Some(e) = &self.error {
             ui.colored_label(Color32::from_rgb(240, 110, 100), e);
         }
+
         let Some((res_gen, res)) = &self.result else {
-            ui.add_space(20.0);
-            ui.label("Reading whole files takes a while on large drives: only files that share an exact size with another file are read, and big ones only if their first and last 16 KB also match.");
+            ui.add_space(12.0);
+            ui.label(RichText::new("Find files that are stored more than once, even under different names.").size(15.0));
+            ui.label("RustyDrive compares what's inside the files, not just their names, so only true copies are found. It then picks the best copy of each to keep and offers to remove the rest.");
+            ui.add_space(12.0);
+            if big_button(ui, "🔍  Find duplicates", Color32::from_rgb(45, 110, 190)) {
+                self.start(ui.ctx(), tree, generation, view_root);
+            }
+            ui.add_space(10.0);
+            self.options(ui, tree, view_root);
             return None;
         };
-        if *res_gen != generation {
-            ui.colored_label(AMBER, "Files changed since this search. Results are re-checked before anything is deleted, but you may want to search again.");
+        let stale = *res_gen != generation;
+
+        // Current plan, from the marks.
+        let (mut copies, mut bytes, mut groups_marked, mut untouched, mut untouched_bytes) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        for (g, m) in res.groups.iter().zip(self.marked.iter()) {
+            let n = m.iter().filter(|x| **x).count() as u64;
+            copies += n;
+            bytes += n * g.size;
+            groups_marked += (n > 0) as u64;
+            let left = (g.members.len() as u64 - 1).saturating_sub(n);
+            untouched += left;
+            untouched_bytes += left * g.size;
         }
 
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!(
-                "{} groups · {} could be freed",
-                format_count(res.groups.len() as u64),
-                format_size(dupes::total_wasted(&res.groups))
-            ))
-            .strong());
-            ui.weak(format!(
-                "· read {} files ({}) in {:.1}s{}",
-                format_count(res.hashed_files),
-                format_size(res.hashed_bytes),
-                res.elapsed.as_secs_f32(),
-                if res.skipped > 0 { format!(" · {} unreadable or online-only files skipped", format_count(res.skipped)) } else { String::new() }
-            ));
-        });
-        if res.groups.is_empty() {
-            ui.add_space(10.0);
-            ui.label("No duplicates found.");
-            return None;
-        }
-
-        ui.horizontal(|ui| {
-            ui.label("In every group, keep the");
-            egui::ComboBox::from_id_salt("dupe_keep")
-                .selected_text(match self.keep {
-                    Keep::Oldest => "oldest copy",
-                    Keep::Newest => "newest copy",
-                    Keep::ShortestPath => "copy with the shortest path",
-                    Keep::LongestPath => "copy with the longest path",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.keep, Keep::Oldest, "oldest copy");
-                    ui.selectable_value(&mut self.keep, Keep::Newest, "newest copy");
-                    ui.selectable_value(&mut self.keep, Keep::ShortestPath, "copy with the shortest path");
-                    ui.selectable_value(&mut self.keep, Keep::LongestPath, "copy with the longest path");
-                });
-            if ui.button("Mark the other copies").on_hover_text("Copies marked ⚠ (part of installed software) are skipped").clicked() {
-                self.auto_mark();
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).fill(Color32::from_rgb(30, 42, 36)).inner_margin(14.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if res.groups.is_empty() {
+                ui.label(RichText::new("✔  No duplicate files found.").size(18.0).color(GREEN));
+                return;
             }
-            if ui.button("Unmark all").clicked() {
-                self.marked.iter_mut().flatten().for_each(|m| *m = false);
-            }
-            ui.add_space(10.0);
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by path").desired_width(200.0));
-        });
-        ui.add_space(2.0);
-
-        let Some((_, res)) = &self.result else { return None };
-        let filter = self.filter.to_lowercase();
-        let visible: Vec<usize> = (0..res.groups.len())
-            .filter(|&gi| filter.is_empty() || res.groups[gi].members.iter().any(|m| m.path.to_string_lossy().to_lowercase().contains(&filter)))
-            .collect();
-
-        let footer = 44.0;
-        let marked = &mut self.marked;
-        egui::ScrollArea::vertical()
-            .id_salt("dupes")
-            .max_height(ui.available_height() - footer)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                const MAX_GROUPS: usize = 1000;
-                for &gi in visible.iter().take(MAX_GROUPS) {
-                    let g = &res.groups[gi];
-                    let m = &mut marked[gi];
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (icon, what) = if g.is_folder { ("📁", format!("Identical folders, {} files each", format_count(g.files))) } else { ("📄", "Identical files".to_string()) };
-                            ui.label(RichText::new(format!("{icon} {what}")).strong());
-                            ui.weak(format!("· {} × {}", g.members.len(), format_size(g.size)));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{} extra", format_size(g.wasted()))).color(AMBER));
-                            });
-                        });
-                        let unmarked = m.iter().filter(|x| !**x).count();
-                        for (mi, mem) in g.members.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                // At least one copy always stays.
-                                let last_kept = !m[mi] && unmarked == 1;
-                                ui.add_enabled_ui(!last_kept, |ui| {
-                                    ui.checkbox(&mut m[mi], "").on_hover_text("Delete this copy").on_disabled_hover_text("At least one copy is always kept");
-                                });
-                                let (tag, col) = if m[mi] { ("delete", Color32::from_rgb(230, 110, 90)) } else { ("keep", GREEN) };
-                                ui.label(RichText::new(format!("{tag:<6}")).monospace().small().color(col));
-                                ui.label(RichText::new(date(mem.modified)).monospace().small().weak());
-                                if let Some(why) = dupes::fragile(&mem.path) {
-                                    ui.label(RichText::new("⚠").color(AMBER)).on_hover_text(format!(
-                                        "This copy is {why}. Deleting it can break that software even though another copy exists elsewhere. It is never marked automatically."
-                                    ));
+            if copies == 0 {
+                ui.label(RichText::new("Nothing to remove safely").size(18.0));
+                ui.label("The copies found belong to programs or projects, or are kept together on purpose, so removing them could break something. You can still pick them by hand in the list below.");
+            } else {
+                ui.label(RichText::new(format!("You can free up {}", format_size(bytes))).size(22.0).strong().color(GREEN));
+                ui.label(format!(
+                    "{} extra copies of {} files. RustyDrive keeps the best copy of each one (the original name, not the one in Downloads, Temp or a backup folder) and moves the extra copies to the Recycle Bin, so you can still get them back.",
+                    format_count(copies),
+                    format_count(groups_marked)
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if big_button(ui, &format!("🗑  Remove {} extra copies ({})", format_count(copies), format_size(bytes)), Color32::from_rgb(170, 50, 45)) {
+                        let mut items: Vec<BulkItem> = Vec::new();
+                        for (g, m) in res.groups.iter().zip(self.marked.iter()) {
+                            let Some(keep) = g.members.iter().zip(m.iter()).find(|(_, x)| !**x).map(|(k, _)| k.path.clone()) else { continue };
+                            for (mem, x) in g.members.iter().zip(m.iter()) {
+                                if *x {
+                                    items.push(BulkItem { path: mem.path.clone(), size: g.size, keep: Some(keep.clone()) });
                                 }
-                                let r = ui
-                                    .add(egui::Button::new(RichText::new(mem.path.display().to_string()).monospace().size(12.0)).frame(false).truncate())
-                                    .on_hover_text(mem.path.display().to_string());
-                                if r.clicked() {
-                                    out = Some(Out::Select(mem.node));
-                                }
-                            });
+                            }
                         }
-                    });
-                    ui.add_space(3.0);
-                }
-                if visible.len() > MAX_GROUPS {
-                    ui.weak(format!("… {} more groups. \"Mark the other copies\" applies to all of them; use the filter to see them.", visible.len() - MAX_GROUPS));
+                        out = Some(Out::Delete(BulkRequest {
+                            title: "Remove the extra copies?".into(),
+                            items,
+                            note: "One copy of every file is kept. Each extra copy is checked byte-for-byte against the kept copy right before it is removed.".into(),
+                        }));
+                    }
+                    ui.add_space(8.0);
+                    let label = if self.review { "Hide the list" } else { "Show me what will be removed" };
+                    if ui.button(RichText::new(label).size(14.0)).clicked() {
+                        self.review = !self.review;
+                    }
+                });
+            }
+            if untouched > 0 {
+                ui.add_space(6.0);
+                ui.weak(format!(
+                    "Left alone: {} copies ({}) that belong to programs or projects, or are kept together on purpose inside one folder. You can still pick them by hand in the list.",
+                    format_count(untouched),
+                    format_size(untouched_bytes)
+                ));
+            }
+        });
+        if stale {
+            ui.colored_label(AMBER, "Files have changed since this search. Everything is re-checked before removal, but searching again gives an up-to-date list.");
+        }
+        let stats = format!(
+            "Checked {} files ({}) in {:.0}s{}",
+            format_count(res.hashed_files),
+            format_size(res.hashed_bytes),
+            res.elapsed.as_secs_f32(),
+            if res.skipped > 0 { format!(" · {} files couldn't be read", format_count(res.skipped)) } else { String::new() }
+        );
+        let empty = res.groups.is_empty();
+        let mut again = false;
+        ui.horizontal(|ui| {
+            again = ui.small_button("🔍 Search again").clicked();
+            ui.weak(stats);
+        });
+        if again {
+            self.start(ui.ctx(), tree, generation, view_root);
+            return out;
+        }
+        self.options(ui, tree, view_root);
+
+        if !self.review || empty {
+            return out;
+        }
+
+        // ------------------------------------------------------------------ review list
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Keep");
+            let before = self.keep;
+            egui::ComboBox::from_id_salt("dupe_keep").selected_text(keep_label(self.keep)).show_ui(ui, |ui| {
+                for k in [Keep::Smart, Keep::Oldest, Keep::Newest, Keep::ShortestPath, Keep::LongestPath] {
+                    ui.selectable_value(&mut self.keep, k, keep_label(k));
                 }
             });
-
-        ui.separator();
-        let mut items: Vec<BulkItem> = Vec::new();
-        for (g, m) in res.groups.iter().zip(self.marked.iter()) {
-            let Some(keep) = g.members.iter().zip(m.iter()).find(|(_, x)| !**x).map(|(k, _)| k.path.clone()) else { continue };
-            for (mem, x) in g.members.iter().zip(m.iter()) {
-                if *x {
-                    items.push(BulkItem { path: mem.path.clone(), size: g.size, keep: Some(keep.clone()) });
-                }
+            if self.keep != before {
+                self.auto_mark();
             }
-        }
-        let bytes: u64 = items.iter().map(|i| i.size).sum();
-        ui.horizontal(|ui| {
-            if danger_button(ui, &format!("Delete {} marked copies ({})…", format_count(items.len() as u64), format_size(bytes)), !items.is_empty()) {
-                out = Some(Out::Delete(BulkRequest {
-                    title: "Delete the marked duplicate copies?".into(),
-                    items: std::mem::take(&mut items),
-                    note: "One copy of every group is kept.".into(),
-                }));
-            }
-            ui.weak("Each marked copy is compared byte-for-byte with a kept copy right before it is deleted.");
+            ui.add_space(10.0);
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("🔎 Search by name or folder").desired_width(220.0));
+            ui.checkbox(&mut self.show_untouched, "Show files that are left alone");
         });
+
+        let Some((_, res)) = &self.result else { return out };
+        let filter = self.filter.to_lowercase();
+        let visible: Vec<usize> = (0..res.groups.len())
+            .filter(|&gi| self.show_untouched || self.marked[gi].iter().any(|x| *x))
+            .filter(|&gi| filter.is_empty() || res.groups[gi].members.iter().any(|m| m.path.to_string_lossy().to_lowercase().contains(&filter)))
+            .collect();
+        let marked = &mut self.marked;
+        let mut more = false;
+        egui::ScrollArea::vertical().id_salt("dupes").auto_shrink([false, false]).show(ui, |ui| {
+            for &gi in visible.iter().take(self.shown) {
+                let g = &res.groups[gi];
+                let m = &mut marked[gi];
+                let n = m.iter().filter(|x| **x).count();
+                let icon = if g.is_folder { "📁" } else { "📄" };
+                let head = if n > 0 {
+                    format!("{icon} {}   ·   {} to remove   ·   {}", group_name(g), n, format_size(n as u64 * g.size))
+                } else {
+                    format!("{icon} {}   ·   {} copies, left alone", group_name(g), g.members.len())
+                };
+                egui::CollapsingHeader::new(head).id_salt(("dupe_group", gi)).show(ui, |ui| {
+                    if let Some(k) = m.iter().position(|x| !*x) {
+                        ui.label(RichText::new(format!("Keeping this copy because {}:", dupes::keep_reason(g, k))).small().weak());
+                    }
+                    let unmarked = m.iter().filter(|x| !**x).count();
+                    for (mi, mem) in g.members.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let last_kept = !m[mi] && unmarked == 1;
+                            ui.add_enabled_ui(!last_kept, |ui| {
+                                ui.checkbox(&mut m[mi], "").on_hover_text("Remove this copy").on_disabled_hover_text("One copy is always kept");
+                            });
+                            let (tag, col) = if m[mi] { ("remove", Color32::from_rgb(230, 110, 90)) } else { ("keep", GREEN) };
+                            ui.label(RichText::new(format!("{tag:<6}")).monospace().small().color(col));
+                            ui.label(RichText::new(date(mem.modified)).monospace().small().weak());
+                            if let Some(why) = mem.protected {
+                                ui.label(RichText::new("⚠").color(AMBER))
+                                    .on_hover_text(format!("This copy is {why}. Removing it can break that program or project."));
+                            }
+                            let r = ui
+                                .add(egui::Button::new(RichText::new(mem.path.display().to_string()).monospace().size(12.0)).frame(false).truncate())
+                                .on_hover_text(mem.path.display().to_string());
+                            if r.clicked() {
+                                out = Some(Out::Select(mem.node));
+                            }
+                        });
+                    }
+                });
+            }
+            if visible.len() > self.shown {
+                ui.add_space(4.0);
+                more = ui.button(format!("Show more ({} not shown)", visible.len() - self.shown)).clicked();
+            }
+            if visible.is_empty() {
+                ui.weak("Nothing matches.");
+            }
+        });
+        if more {
+            self.shown += PAGE;
+        }
         out
     }
+}
+
+fn big_button(ui: &mut Ui, text: &str, fill: Color32) -> bool {
+    let b = egui::Button::new(RichText::new(text).size(16.0).strong().color(Color32::WHITE)).fill(fill).min_size(egui::vec2(0.0, 36.0));
+    ui.add(b).clicked()
 }
