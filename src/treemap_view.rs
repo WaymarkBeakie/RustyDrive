@@ -14,6 +14,7 @@ struct Key {
     generation: u64,
     root: u32,
     metric: Metric,
+    detail: u16,
     rect: [i32; 4],
 }
 
@@ -47,6 +48,7 @@ pub fn show(
     generation: u64,
     root: u32,
     metric: Metric,
+    detail: u16,
     selected: Option<u32>,
     cache: &mut Option<Cache>,
     menu_node: &mut Option<u32>,
@@ -57,6 +59,7 @@ pub fn show(
         generation,
         root,
         metric,
+        detail,
         rect: [rect.min.x as i32, rect.min.y as i32, rect.width() as i32, rect.height() as i32],
     };
     if cache.as_ref().is_none_or(|c| c.key != key) {
@@ -66,6 +69,13 @@ pub fn show(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_gray(18));
     painter.add(cache.shape.clone());
+    for t in &cache.tiles {
+        if let TileKind::Dir { .. } = t.kind
+            && t.depth > 0
+        {
+            painter.rect_stroke(to_rect(t.rect), 0.0, Stroke::new(1.0, Color32::from_gray(95)), StrokeKind::Inside);
+        }
+    }
     draw_labels(&painter, tree, &cache.tiles, metric);
 
     // Selection: the selected item's tile, or its nearest visible ancestor.
@@ -127,7 +137,8 @@ pub fn show(
 
 fn build(tree: &Tree, key: Key, rect: Rect, metric: Metric) -> Cache {
     let bounds = treemap::Rect { x: rect.min.x, y: rect.min.y, w: rect.width(), h: rect.height() };
-    let tiles = treemap::layout(tree, key.root, bounds, metric, &Options::default());
+    let opt = Options { max_depth: key.detail, ..Options::default() };
+    let tiles = treemap::layout(tree, key.root, bounds, metric, &opt);
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(tiles.len() * 8);
     mesh.reserve_triangles(tiles.len() * 4);
@@ -137,29 +148,55 @@ fn build(tree: &Tree, key: Key, rect: Rect, metric: Metric) -> Cache {
         match t.kind {
             TileKind::Dir { header } => {
                 by_node.insert(t.node, i);
-                let g = 30u8.saturating_add((t.depth.min(8) * 5) as u8);
+                let g = 26u8.saturating_add((t.depth.min(6) * 6) as u8);
                 mesh.add_colored_rect(r, Color32::from_gray(g));
                 if header {
-                    let h = Rect::from_min_size(r.min, vec2(r.width(), 15.0));
-                    mesh.add_colored_rect(h, Color32::from_rgb(g + 22, g + 24, g + 30));
+                    let h = Rect::from_min_size(r.min, vec2(r.width(), HEADER));
+                    let c = if t.depth <= 1 { Color32::from_rgb(58, 64, 82) } else { Color32::from_rgb(g + 20, g + 22, g + 28) };
+                    mesh.add_colored_rect(h, c);
                 }
             }
             TileKind::File => {
                 by_node.insert(t.node, i);
-                let base = tree.node(t.node).kind.rgb();
-                if r.width() >= 4.0 && r.height() >= 4.0 {
-                    mesh.add_colored_rect(r, shade(base, 0.35));
-                    gradient(&mut mesh, r.shrink(0.75), base);
-                } else {
-                    mesh.add_colored_rect(r, shade(base, 0.9));
+                cushion(&mut mesh, gap(r), tree.node(t.node).kind.rgb());
+            }
+            TileKind::Folder { kind } => {
+                by_node.insert(t.node, i);
+                // Folder blocks are muted so they read as a group rather than a single file.
+                let c = kind.rgb();
+                let muted = [mix(c[0], 110), mix(c[1], 110), mix(c[2], 110)];
+                let r = gap(r);
+                cushion(&mut mesh, r, muted);
+                if r.width() >= 8.0 && r.height() >= 8.0 {
+                    let tab = Rect::from_min_size(r.min, vec2(r.width().min(24.0), 3.0));
+                    mesh.add_colored_rect(tab, shade(muted, 1.45));
                 }
             }
             TileKind::Rest => {
-                mesh.add_colored_rect(r, Color32::from_gray(62));
+                mesh.add_colored_rect(gap(r), Color32::from_gray(68));
             }
         }
     }
     Cache { key, tiles, shape: Shape::mesh(mesh), by_node }
+}
+
+const HEADER: f32 = 18.0;
+
+/// Leaves a 1 px gap on the right and bottom so neighbouring tiles never touch.
+fn gap(r: Rect) -> Rect {
+    if r.width() > 3.0 && r.height() > 3.0 { Rect::from_min_max(r.min, r.max - vec2(1.0, 1.0)) } else { r }
+}
+
+fn mix(v: u8, toward: u8) -> u8 {
+    ((v as u16 * 3 + toward as u16) / 4) as u8
+}
+
+fn cushion(mesh: &mut Mesh, r: Rect, c: [u8; 3]) {
+    if r.width() >= 4.0 && r.height() >= 4.0 {
+        gradient(mesh, r, c);
+    } else {
+        mesh.add_colored_rect(r, shade(c, 0.9));
+    }
 }
 
 /// A light-to-dark diagonal gradient, which gives tiles a soft "cushion" look.
@@ -184,20 +221,36 @@ fn to_rect(r: treemap::Rect) -> Rect {
 
 fn draw_labels(painter: &egui::Painter, tree: &Tree, tiles: &[Tile], metric: Metric) {
     let font = FontId::proportional(11.5);
+    let head_font = FontId::proportional(12.5);
     let mut budget = 1500;
     for t in tiles {
         let r = to_rect(t.rect);
         match t.kind {
             TileKind::Dir { header: true } => {
-                let strip = Rect::from_min_size(r.min, vec2(r.width(), 15.0));
-                let text = format!("{}   {}", tree.name(t.node), format_size(tree.value(t.node, metric)));
-                painter.with_clip_rect(strip.shrink2(vec2(3.0, 0.0))).text(
-                    pos2(strip.left() + 4.0, strip.center().y),
+                let strip = Rect::from_min_size(r.min, vec2(r.width(), HEADER));
+                let f = if t.depth <= 1 { head_font.clone() } else { font.clone() };
+                let clip = painter.with_clip_rect(strip.shrink2(vec2(3.0, 0.0)));
+                let name = clip.text(pos2(strip.left() + 5.0, strip.center().y), Align2::LEFT_CENTER, chain_name(tree, t), f.clone(), Color32::from_gray(240));
+                clip.text(
+                    pos2(name.right() + 8.0, strip.center().y),
                     Align2::LEFT_CENTER,
-                    text,
-                    font.clone(),
-                    Color32::from_gray(225),
+                    format_size(tree.value(t.node, metric)),
+                    f,
+                    Color32::from_gray(165),
                 );
+            }
+            TileKind::Folder { kind } if r.width() >= 46.0 && r.height() >= 18.0 => {
+                let c = kind.rgb();
+                let muted = [mix(c[0], 110), mix(c[1], 110), mix(c[2], 110)];
+                let lum = 0.299 * muted[0] as f32 + 0.587 * muted[1] as f32 + 0.114 * muted[2] as f32;
+                let color = if lum > 150.0 { Color32::from_gray(15) } else { Color32::from_gray(245) };
+                let clip = painter.with_clip_rect(r.shrink(2.0));
+                let mut p = pos2(r.left() + 5.0, r.top() + 6.0);
+                clip.text(p, Align2::LEFT_TOP, format!("📁 {}", chain_name(tree, t)), font.clone(), color);
+                if r.height() >= 34.0 {
+                    p.y += 15.0;
+                    clip.text(p, Align2::LEFT_TOP, format_size(tree.value(t.node, metric)), font.clone(), color);
+                }
             }
             TileKind::File if r.width() >= 46.0 && r.height() >= 15.0 => {
                 let base = tree.node(t.node).kind.rgb();
@@ -220,6 +273,16 @@ fn draw_labels(painter: &egui::Painter, tree: &Tree, tiles: &[Tile], metric: Met
     }
 }
 
+/// "Steam › steamapps › common" for a collapsed chain, else the folder's name.
+fn chain_name(tree: &Tree, t: &Tile) -> String {
+    if t.chain_top == t.node {
+        return tree.name(t.node).to_string();
+    }
+    let chain = tree.ancestry(t.node);
+    let start = chain.iter().position(|&n| n == t.chain_top).unwrap_or(chain.len() - 1);
+    chain[start..].iter().map(|&n| tree.name(n)).collect::<Vec<_>>().join(" › ")
+}
+
 fn tooltip(ui: &mut Ui, tree: &Tree, t: Tile, metric: Metric) {
     let node = t.node;
     if t.kind == TileKind::Rest {
@@ -235,6 +298,11 @@ fn tooltip(ui: &mut Ui, tree: &Tree, t: Tile, metric: Metric) {
         format_size(tree.value(node, metric)),
         if n.is_dir { format!("{} files", disk_sweep::format_count(n.files)) } else { Kind::label(n.kind).to_string() }
     ));
+    if let TileKind::Folder { kind } = t.kind
+        && kind != Kind::Folder
+    {
+        ui.weak(format!("Mostly {}", kind.label().to_lowercase()));
+    }
     if n.is_dir {
         ui.weak("Double-click to zoom in");
     }

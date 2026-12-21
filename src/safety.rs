@@ -181,6 +181,39 @@ impl Default for Rules {
     }
 }
 
+/// Windows and system items in `tree`, hidden from the treemap unless the user asks for them.
+/// Store app folders stay visible: games and apps installed from the Store live there.
+pub fn system_nodes(tree: &crate::tree::Tree) -> Vec<u32> {
+    use crate::tree::ROOT;
+    let mut out = Vec::new();
+    for s in Rules::new().sealed_paths() {
+        if s.ends_with("windowsapps") {
+            continue;
+        }
+        if let Some(n) = tree.find(Path::new(&s)) {
+            out.push(n);
+        }
+    }
+    if norm(&tree.root_path).len() <= 3 {
+        for &c in tree.children(ROOT) {
+            let name = tree.name(c).to_lowercase();
+            let system = matches!(
+                name.as_str(),
+                "pagefile.sys" | "hiberfil.sys" | "swapfile.sys" | "system volume information" | "recovery" | "boot" | "efi"
+                    | "bootmgr" | "bootnxt" | "dumpstack.log" | "dumpstack.log.tmp" | "config.msi" | "perflogs"
+                    | "documents and settings" | "msocache"
+            ) || (name.starts_with('$') && name != "$recycle.bin");
+            if system {
+                out.push(c);
+            }
+        }
+    }
+    out.retain(|&n| n != ROOT);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Where per-app data commonly lives; used by the leftover finder.
 pub struct KnownDirs {
     pub program_files: Vec<PathBuf>,
