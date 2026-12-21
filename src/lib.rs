@@ -1,7 +1,9 @@
 //! Scanning, layout and removal logic shared by the GUI and examples.
 
 pub mod apps;
+pub mod bulk;
 pub mod drives;
+pub mod dupes;
 pub mod kind;
 pub mod leftovers;
 pub mod mft;
