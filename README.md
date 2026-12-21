@@ -22,7 +22,7 @@ files, folders, or entire applications along with everything they leave behind.
 | | |
 |---|---|
 | ⚡ **MFT-speed scanning** | Reads the NTFS Master File Table straight off the volume, the same approach WizTree uses. About 900 GB and 650k files scan in under a second. Non-NTFS drives and single folders use a parallel directory walk. |
-| ▦ **Treemap + folder tree** | A squarified, cushion-shaded treemap colour-coded by file type, next to a size-sorted folder tree, breadcrumbs and a "largest files" list. |
+| ▦ **Treemap + folder tree** | A squarified, cushion-shaded treemap with adjustable detail: folders past the chosen depth become labelled blocks coloured by what fills them, and pass-through folders collapse into one header (`Steam › steamapps › common`). Windows and system files are hidden by default so the map shows your own data. |
 | 🗑 **Safe removal** | Uses the Recycle Bin by default, with permanent delete optional. A built-in rule set refuses to touch Windows, boot files, profile roots, Store apps and other critical locations. |
 | 📦 **Full uninstaller** | Runs the app's own uninstaller (and tracks any copies of itself it relaunches), then searches for leftovers: folders, registry keys, startup entries, file associations, COM registrations, services, scheduled tasks, shortcuts and firewall rules. |
 | 💡 **Cleanup suggestions** | Finds caches, temp files, crash dumps, Windows Update leftovers, shader caches, package-manager caches, stale build output, old installers and large untouched files. |
@@ -57,6 +57,8 @@ The app always asks for administrator rights (UAC), because reading the MFT need
 | Go up | Breadcrumbs, **⬆ Up**, `Backspace` or `Alt+↑` |
 | Remove | **🗑 Remove…**, `Delete`, or right-click → Remove |
 | Uninstall an app | **Installed apps** tab, or the "Part of the installed program…" box |
+| Change treemap depth | **Detail** selector above the treemap (1–4 levels or every file) |
+| Show Windows & system files | Toolbar checkbox (off by default) |
 
 ---
 
