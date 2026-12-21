@@ -49,6 +49,9 @@ cargo build --release
 .\target\release\RustyDrive.exe
 ```
 
+`RustyDrive.exe` is fully self-contained (about 12 MB): it doesn't need Rust or the Visual C++
+runtime, so you can copy that one file to another PC and run it.
+
 It asks for administrator rights on launch, since reading the MFT needs them. You can also
 start a scan straight away:
 
