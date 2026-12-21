@@ -1,11 +1,11 @@
 //! Modal dialogs for deleting, uninstalling and leftover cleanup.
 
-use disk_sweep::apps::{InstalledApp, Uninstaller};
-use disk_sweep::leftovers::{self, Category, Confidence, Leftover, Report, Target};
-use disk_sweep::bulk::{self, BulkItem, BulkReport};
-use disk_sweep::remove::{self, DeleteStats};
-use disk_sweep::safety::Rules;
-use disk_sweep::{format_count, format_size};
+use rustydrive::apps::{InstalledApp, Uninstaller};
+use rustydrive::leftovers::{self, Category, Confidence, Leftover, Report, Target};
+use rustydrive::bulk::{self, BulkItem, BulkReport};
+use rustydrive::remove::{self, DeleteStats};
+use rustydrive::safety::Rules;
+use rustydrive::{format_count, format_size};
 use eframe::egui::{self, Color32, Id, RichText, Ui};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -552,7 +552,7 @@ fn confirm_uninstall(
     ui.add_space(8.0);
     ui.label(RichText::new("What happens").strong());
     ui.label("1. The program's own uninstaller runs. Follow its window.");
-    ui.label("2. Disk Sweep searches for anything left behind: folders in Program Files, AppData and ProgramData, registry keys, services, scheduled tasks, shortcuts, startup entries and firewall rules.");
+    ui.label("2. RustyDrive searches for anything left behind: folders in Program Files, AppData and ProgramData, registry keys, services, scheduled tasks, shortcuts, startup entries and firewall rules.");
     ui.label("3. You review that list and choose what to remove. Registry entries are backed up first.");
     if !target.contains_apps.is_empty() {
         ui.add_space(6.0);
@@ -662,7 +662,7 @@ fn review(
     ui.checkbox(permanent, "Delete files permanently instead of using the Recycle Bin");
     ui.weak(format!(
         "Registry entries, services, tasks and firewall rules are backed up to {} before removal.",
-        std::env::var("LOCALAPPDATA").map(|l| format!(r"{l}\DiskSweep\Backups")).unwrap_or_default()
+        std::env::var("LOCALAPPDATA").map(|l| format!(r"{l}\RustyDrive\Backups")).unwrap_or_default()
     ));
     if risky {
         ui.checkbox(confirmed, RichText::new("I've checked the \"likely\"/\"check\" items I ticked; they belong to this app").color(Color32::from_rgb(230, 180, 70)));

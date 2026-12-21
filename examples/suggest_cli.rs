@@ -2,11 +2,11 @@
 //!
 //!   cargo run --release --example suggest_cli -- D:\ [--all] [--dupes] [--no-suggest]
 
-use disk_sweep::dupes::{self, Options};
-use disk_sweep::safety::Rules;
-use disk_sweep::suggest::{self, Risk};
-use disk_sweep::tree::{Metric, ROOT};
-use disk_sweep::{format_size, scan};
+use rustydrive::dupes::{self, Options};
+use rustydrive::safety::Rules;
+use rustydrive::suggest::{self, Risk};
+use rustydrive::tree::{Metric, ROOT};
+use rustydrive::{format_size, scan};
 use std::path::PathBuf;
 
 fn main() {

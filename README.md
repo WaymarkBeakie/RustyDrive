@@ -38,14 +38,14 @@ files, folders, or entire applications along with everything they leave behind.
 git clone https://github.com/WaymarkBeakie/RustyDrive.git
 cd RustyDrive
 cargo build --release
-.\target\release\disk-sweep.exe
+.\target\release\RustyDrive.exe
 ```
 
 The app always asks for administrator rights (UAC), because reading the MFT needs them.
 
 ```powershell
-.\target\release\disk-sweep.exe --scan C:          # start scanning a drive right away
-.\target\release\disk-sweep.exe --scan D:\Games    # or a single folder
+.\target\release\RustyDrive.exe --scan C:          # start scanning a drive right away
+.\target\release\RustyDrive.exe --scan D:\Games    # or a single folder
 ```
 
 ### Controls
@@ -68,7 +68,7 @@ Removal is designed so that nothing important disappears by accident:
 
 - **Nothing is deleted without a review screen.** Every item is listed with its path and size first.
 - **Recycle Bin by default.** Permanent deletion is opt-in.
-- **Backups first.** Registry keys and values, services, scheduled tasks and firewall rules are exported to `%LOCALAPPDATA%\DiskSweep\Backups\<date> <name>\` (`.reg` / `.xml` plus a `log.txt`) before anything is removed.
+- **Backups first.** Registry keys and values, services, scheduled tasks and firewall rules are exported to `%LOCALAPPDATA%\RustyDrive\Backups\<date> <name>\` (`.reg` / `.xml` plus a `log.txt`) before anything is removed.
 - **Protected locations.** Drive roots, `Windows`, `Program Files`, `ProgramData`, user profile roots, `WindowsApps`, boot and recovery folders, and NTFS metafiles are refused. Known-safe spots inside Windows, like `Temp`, crash dumps and the update download cache, are allowed.
 - **Install locations are checked.** Some installers register a folder that isn't really theirs, such as a whole Steam library or a publisher folder shared with other apps. Those are never treated as the app's folder.
 - **Confidence levels.** Leftovers matched through the install folder are ticked. Matches by similar name are shown but left unticked, and need an extra confirmation.
@@ -169,12 +169,12 @@ cargo run --release --example suggest_cli -- D:\ --dupes          # read-only: s
 cargo run --release --example e2e_fake_app                        # installs a fake app, uninstalls it, verifies cleanup
 ```
 
-`e2e_fake_app` only touches things named `DiskSweepTestApp`. Run it from an elevated shell to also cover services, scheduled tasks and firewall rules.
+`e2e_fake_app` only touches things named `RustyDriveTestApp`. Run it from an elevated shell to also cover services, scheduled tasks and firewall rules.
 
 To build a copy without the admin manifest (for UI automation):
 
 ```powershell
-$env:DISK_SWEEP_NO_ELEVATE = 1; cargo build --release --target-dir target\ui-test
+$env:RUSTYDRIVE_NO_ELEVATE = 1; cargo build --release --target-dir target\ui-test
 ```
 
 ---

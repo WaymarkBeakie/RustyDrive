@@ -168,7 +168,7 @@ impl Rules {
             && let Some(dir) = exe.parent() {
                 let d = norm(dir);
                 if is_same_or_inside(&d, &p) {
-                    return Err("Disk Sweep itself is running from there".into());
+                    return Err("RustyDrive itself is running from there".into());
                 }
             }
         Ok(())

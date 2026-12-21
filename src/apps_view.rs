@@ -1,7 +1,7 @@
 //! The "Apps" tab: installed programs sorted by how much space they use.
 
-use disk_sweep::apps::InstalledApp;
-use disk_sweep::format_size;
+use rustydrive::apps::InstalledApp;
+use rustydrive::format_size;
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Ui, pos2, vec2};
 
 pub enum Action {

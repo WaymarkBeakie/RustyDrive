@@ -1,18 +1,18 @@
-//! Installs a fake app ("DiskSweepTestApp"), runs its partial uninstaller, then checks that
+//! Installs a fake app ("RustyDriveTestApp"), runs its partial uninstaller, then checks that
 //! the leftover finder removes everything else.
 //!
 //!   cargo run --release --example e2e_fake_app
 
-use disk_sweep::apps::{self, Uninstaller};
-use disk_sweep::leftovers::{self, Confidence, Item, Target};
+use rustydrive::apps::{self, Uninstaller};
+use rustydrive::leftovers::{self, Confidence, Item, Target};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
-const NAME: &str = "DiskSweepTestApp";
-const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DiskSweepTestApp";
+const NAME: &str = "RustyDriveTestApp";
+const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustyDriveTestApp";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 fn env(v: &str) -> PathBuf {
@@ -57,7 +57,7 @@ fn main() {
     k.set_value(NAME, &format!("\"{}\" --tray", exe.display())).unwrap();
     let (k, _) = hkcu.create_subkey(UNINSTALL).unwrap();
     k.set_value("DisplayName", &NAME).unwrap();
-    k.set_value("Publisher", &"Disk Sweep Testing").unwrap();
+    k.set_value("Publisher", &"RustyDrive Testing").unwrap();
     k.set_value("DisplayVersion", &"1.2.3").unwrap();
     k.set_value("InstallLocation", &dir.display().to_string()).unwrap();
     k.set_value("UninstallString", &format!("cmd.exe /c \"{}\"", uninstaller.display())).unwrap();
