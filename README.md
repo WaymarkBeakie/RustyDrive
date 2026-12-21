@@ -154,7 +154,18 @@ these are true:
 - The copies weren't kept together on purpose. A sample pack that ships the same loop in two
   subfolders is left alone, unless one copy is obviously named as a copy or is in Downloads.
 
-Anything else still shows up in the list and can be ticked by hand.
+Anything else still shows up in the list and can be ticked by hand. Installers saved straight
+into Downloads (`setup (1).exe`) count as personal files, since a second copy is just clutter.
+
+### Cleaning up one folder
+
+Above the summary, *Where are the duplicates?* shows a bar for each folder that holds extra
+copies: green for what the button would remove, grey for copies left alone. Click a bar to
+look inside that folder, or use the shortcuts for Downloads, Desktop, Documents and so on.
+
+Once you're inside a folder, the button only removes copies in that folder ("Remove 9 copies
+from Downloads"). Copies elsewhere aren't touched, and the best copy is never removed just
+because it happens to be in the folder you picked.
 
 ## Cleanup suggestions
 

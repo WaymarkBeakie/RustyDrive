@@ -229,11 +229,12 @@ pub fn find(tree: &Tree, scope: u32, opt: &Options, prog: &Progress) -> Result<D
     let mut project_memo: HashMap<u32, bool> = HashMap::new();
     let mut member = |n: u32| {
         let path = tree.path(n);
+        let installer = downloaded_installer(tree, n);
         let protected = fragile(&path)
             .or_else(|| in_hidden_folder(&path).then_some("inside a hidden folder used by a program"))
             .or_else(|| in_project(tree, n, &mut project_memo).then_some("part of a code or game project"))
             .or_else(|| next_to_program(tree, n).then_some("next to a program's files, which may need it"))
-            .or_else(|| (!personal(tree, n)).then_some("a program or data file, not a photo, video, song, document or archive"));
+            .or_else(|| (!installer && !personal(tree, n)).then_some("a program or data file, not a photo, video, song, document or archive"));
         Member { node: n, path, modified: tree.node(n).modified, protected }
     };
 
@@ -639,13 +640,25 @@ fn in_hidden_folder(path: &Path) -> bool {
 }
 
 /// A file in the same folder as an .exe or .dll is probably loaded by it (e.g. python313.zip).
+/// Downloads doesn't count: the .exe files there are installers, not installed programs.
 fn next_to_program(tree: &Tree, n: u32) -> bool {
     let parent = tree.node(n).parent;
     parent != crate::tree::NONE
+        && !tree.name(parent).eq_ignore_ascii_case("downloads")
         && tree.children(parent).iter().any(|&c| {
             let name = tree.name(c).to_ascii_lowercase();
             !tree.node(c).is_dir && (name.ends_with(".exe") || name.ends_with(".dll"))
         })
+}
+
+/// A setup file saved straight into Downloads: a second copy of it is just clutter.
+fn downloaded_installer(tree: &Tree, n: u32) -> bool {
+    let parent = tree.node(n).parent;
+    let name = tree.name(n).to_ascii_lowercase();
+    !tree.node(n).is_dir
+        && parent != crate::tree::NONE
+        && tree.name(parent).eq_ignore_ascii_case("downloads")
+        && [".exe", ".msi", ".msix", ".msixbundle", ".appx"].iter().any(|e| name.ends_with(e))
 }
 
 fn personal_file(name: &str) -> bool {
@@ -784,6 +797,81 @@ pub fn keep_reason(g: &Group, k: usize) -> &'static str {
     }
 }
 
+/// Whether `p` is `scope` itself or lies inside it.
+pub fn in_scope(p: &Path, scope: &Path) -> bool {
+    let (p, s) = (safety::norm(p), safety::norm(scope));
+    p == s || p.strip_prefix(s.as_str()).is_some_and(|rest| rest.starts_with('\\') || s.ends_with('\\'))
+}
+
+/// Which copies of `g` to remove: every copy but the best one, except copies used by
+/// programs or projects. With a scope, only the copies inside it, so the best copy is never
+/// removed just because it sits in the chosen folder.
+pub fn plan(g: &Group, scope: Option<&Path>, keep: Keep) -> Vec<bool> {
+    if keep == Keep::Smart && !auto_safe(g) {
+        return vec![false; g.members.len()];
+    }
+    let k = keeper(g, keep);
+    (0..g.members.len())
+        .map(|i| i != k && g.members[i].protected.is_none() && scope.is_none_or(|s| in_scope(&g.members[i].path, s)))
+        .collect()
+}
+
+/// One bar of the "where are the duplicates" view: a folder (or a duplicate item itself)
+/// directly below the folder being looked at.
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub path: PathBuf,
+    /// A duplicate item itself rather than a folder holding some.
+    pub is_item: bool,
+    /// The item is a whole duplicate folder (only meaningful with `is_item`).
+    pub is_folder: bool,
+    /// Space freed by the one-click cleanup limited to this folder.
+    pub removable: u64,
+    /// Extra copies here that are left alone (programs, projects, kept together on purpose).
+    pub left: u64,
+    pub copies: u64,
+}
+
+/// Groups the extra copies below `under` (or by drive, for None) by the folder they are in.
+/// Largest first.
+pub fn breakdown(groups: &[Group], under: Option<&Path>, keep: Keep) -> Vec<Spot> {
+    let depth = under.map(|u| u.components().count()).unwrap_or(1);
+    let mut spots: HashMap<String, Spot> = HashMap::new();
+    for g in groups {
+        let mut buckets: HashMap<String, (PathBuf, bool, usize)> = HashMap::new();
+        for m in &g.members {
+            if under.is_some_and(|u| !in_scope(&m.path, u)) {
+                continue;
+            }
+            let comps: Vec<_> = m.path.components().collect();
+            // A drive is "C:" plus the root "\".
+            let take = if under.is_none() { 2 } else { depth + 1 };
+            if comps.len() < take {
+                continue; // the folder being looked at is itself a copy
+            }
+            let key_path: PathBuf = comps[..take].iter().collect();
+            let e = buckets.entry(safety::norm(&key_path)).or_insert((key_path, comps.len() == take, 0));
+            e.2 += 1;
+        }
+        let k = keeper(g, keep);
+        for (key, (path, is_item, n)) in buckets {
+            let marks = plan(g, Some(&path), keep);
+            let removable = marks.iter().filter(|x| **x).count();
+            let extra = n - in_scope(&g.members[k].path, &path) as usize;
+            if extra == 0 {
+                continue;
+            }
+            let s = spots.entry(key).or_insert(Spot { path, is_item, is_folder: g.is_folder, removable: 0, left: 0, copies: 0 });
+            s.removable += removable as u64 * g.size;
+            s.left += extra.saturating_sub(removable) as u64 * g.size;
+            s.copies += extra as u64;
+        }
+    }
+    let mut v: Vec<Spot> = spots.into_values().collect();
+    v.sort_by_key(|s| std::cmp::Reverse(s.removable + s.left));
+    v
+}
+
 /// Total wasted space across groups, by the metric the scan sorted on.
 pub fn total_wasted(groups: &[Group]) -> u64 {
     groups.iter().map(|g| g.wasted()).sum()
@@ -837,6 +925,14 @@ mod tests {
         fs::write(p.join("2024").join("img2.jpg"), bytes(5, 90_000)).unwrap();
         fs::write(p.join("tiny.txt"), b"x").unwrap();
 
+        // Downloads full of installers: its copies are still the ones to remove.
+        fs::create_dir_all(d.join("Downloads")).unwrap();
+        fs::create_dir_all(d.join("Pictures")).unwrap();
+        fs::write(d.join("Downloads").join("setup.exe"), bytes(20, 70_000)).unwrap();
+        fs::write(d.join("Downloads").join("setup (1).exe"), bytes(20, 70_000)).unwrap();
+        fs::write(d.join("Downloads").join("beach.jpg"), bytes(21, 80_000)).unwrap();
+        fs::write(d.join("Pictures").join("beach.jpg"), bytes(21, 80_000)).unwrap();
+
         // Duplicate folders whose only content is one subfolder: reported once, not twice.
         for name in ["BuildA", "BuildB"] {
             let p = d.join(name).join("Binaries").join("Win64");
@@ -862,6 +958,14 @@ mod tests {
         assert_eq!(ab[0].members.len(), 2);
         assert!(names(ab[0]).contains(&"sub\\a copy.bin".to_string()));
         assert!(!names(ab[0]).iter().any(|n| n == "near.bin" || n == "other.bin"));
+
+        let beach = file_groups.iter().find(|g| g.size == 80_000).unwrap();
+        // The sandbox lives in AppData\Temp, so only check that the installers don't protect it.
+        let near_exe = |g: &Group| g.members.iter().any(|m| m.protected.is_some_and(|w| w.contains("next to")));
+        assert!(!near_exe(beach), "{beach:#?}");
+        assert!(beach.members[keeper(beach, Keep::Smart)].path.starts_with(d.join("Pictures")));
+        let setup = file_groups.iter().find(|g| g.size == 70_000).unwrap();
+        assert!(!near_exe(setup) && !setup.members.iter().any(|m| m.protected.is_some_and(|w| w.contains("program or data"))), "{setup:#?}");
 
         // Byte-for-byte verification.
         assert!(verify_identical(&d.join("a.bin"), &d.join("sub").join("a copy.bin")).unwrap());
@@ -900,6 +1004,37 @@ mod tests {
         assert!(!auto_safe(&pack));
         let spread = Group { members: vec![mem(r"C:\Users\dad\Pictures\a.jpg"), mem(r"C:\Users\dad\Documents\Old\a.jpg")], ..g.clone() };
         assert!(auto_safe(&spread));
+
+        // Limiting the cleanup to one folder.
+        let dl = Path::new(r"C:\Users\dad\Downloads");
+        assert!(in_scope(Path::new(r"C:\Users\dad\Downloads\a.jpg"), dl) && in_scope(dl, dl));
+        assert!(!in_scope(Path::new(r"C:\Users\dad\Downloads2\a.jpg"), dl));
+        assert!(in_scope(Path::new(r"C:\a.jpg"), Path::new(r"C:\")));
+        // Copies elsewhere: the one in Downloads goes, the rest stay.
+        assert_eq!(plan(&g, Some(dl), Keep::Smart), vec![true, false, false, false]);
+        // The best copy is never removed because it is in the chosen folder.
+        assert_eq!(plan(&g, Some(Path::new(r"C:\Users\dad\Pictures")), Keep::Smart), vec![false, true, false, true]);
+        // Both copies in Downloads: one is kept.
+        let both = Group { members: vec![mem(r"C:\Users\dad\Downloads\x.pdf"), mem(r"C:\Users\dad\Downloads\x (1).pdf")], ..g.clone() };
+        assert_eq!(plan(&both, Some(dl), Keep::Smart), vec![false, true]);
+        // Nothing of this group in Downloads.
+        assert_eq!(plan(&spread, Some(dl), Keep::Smart), vec![false, false]);
+        // A protected copy in scope is never picked.
+        let mut prot = g.clone();
+        prot.members[0].protected = Some("part of a code or game project");
+        assert_eq!(plan(&prot, Some(dl), Keep::Smart), vec![false; 4]);
+
+        let spots = breakdown(std::slice::from_ref(&g), Some(Path::new(r"C:\Users\dad")), Keep::Smart);
+        assert_eq!(spots.len(), 2, "{spots:#?}");
+        let pics = spots.iter().find(|s| s.path.ends_with("Pictures")).unwrap();
+        let dls = spots.iter().find(|s| s.path.ends_with("Downloads")).unwrap();
+        // Pictures holds the kept copy plus two extras; Downloads holds one extra.
+        assert_eq!((pics.copies, pics.removable), (2, 2));
+        assert_eq!((dls.copies, dls.removable), (1, 1));
+        let drives = breakdown(std::slice::from_ref(&g), None, Keep::Smart);
+        assert_eq!(drives.len(), 1);
+        assert_eq!(drives[0].copies, 3);
+        assert_eq!(drives[0].path, PathBuf::from(r"C:\"));
         let _ = fs::remove_dir_all(&d);
     }
 }
